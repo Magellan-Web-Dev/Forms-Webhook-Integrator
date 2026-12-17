@@ -310,6 +310,153 @@ fwi_test('submission: uploaded-file URL arrays are handled safely', function ():
     fwi_assert_same($urls, fwi_post_payload()['submission_data']['Attachments'], 'file URL list forwarded intact');
 });
 
+// ─── Payload fields array ────────────────────────────────────────────────────
+
+fwi_test('fields: original Atomic ids and labels sit beside label-keyed submission_data', function (): void {
+    fwi_configure();
+    fwi_queue_post(200);
+
+    $action = fwi_register_atomic_action(fwi_atomic_bridge());
+    $action->execute(
+        ['f_name' => 'John Doe', 'f_email' => 'john@example.com'],
+        [],
+        fwi_atomic_context(['field_metadata' => [
+            'f_name'  => ['label' => 'Full name', 'type' => 'text'],
+            'f_email' => ['label' => 'Email', 'type' => 'email'],
+        ]])
+    );
+
+    $payload = fwi_post_payload();
+    fwi_assert_same(['Full name' => 'John Doe', 'Email' => 'john@example.com'], $payload['submission_data'], 'submission_data mapping unchanged');
+    fwi_assert_same([
+        ['id' => 'f_name',  'label' => 'Full name', 'value' => 'John Doe'],
+        ['id' => 'f_email', 'label' => 'Email',     'value' => 'john@example.com'],
+    ], $payload['fields'], 'fields keep the original Atomic id and the label separately');
+});
+
+fwi_test('fields: duplicate labels remain separate entries with their own ids', function (): void {
+    fwi_configure();
+    fwi_queue_post(200);
+
+    fwi_atomic_bridge()->handleAtomicSubmission(
+        ['e1' => 'first', 'e2' => 'second', 'e3' => 'third'],
+        fwi_atomic_context(['field_metadata' => [
+            'e1' => ['label' => 'Name'],
+            'e2' => ['label' => 'Name'],
+            'e3' => ['label' => 'Name'],
+        ]])
+    );
+
+    $payload = fwi_post_payload();
+    fwi_assert_same(['Name' => 'first', 'Name_e2' => 'second', 'Name_e3' => 'third'], $payload['submission_data'], 'existing disambiguation unchanged');
+    fwi_assert_same([
+        ['id' => 'e1', 'label' => 'Name', 'value' => 'first'],
+        ['id' => 'e2', 'label' => 'Name', 'value' => 'second'],
+        ['id' => 'e3', 'label' => 'Name', 'value' => 'third'],
+    ], $payload['fields'], 'three separate entries, each with its original id and the shared label');
+});
+
+fwi_test('fields: id-fallback keys keep an empty label and the real id', function (): void {
+    fwi_configure();
+    fwi_queue_post(200);
+
+    fwi_atomic_bridge()->handleAtomicSubmission(
+        // e1's label equals e2's id, so e2 is remapped to "e2_e2" in submission_data.
+        ['e1' => 'labelled', 'e2' => 'unlabelled', 'e3' => 'no-metadata'],
+        fwi_atomic_context(['field_metadata' => [
+            'e1' => ['label' => 'e2'],
+            'e2' => ['label' => '   '],
+        ]])
+    );
+
+    $payload = fwi_post_payload();
+    fwi_assert_same(['e2' => 'labelled', 'e2_e2' => 'unlabelled', 'e3' => 'no-metadata'], $payload['submission_data'], 'submission_data mapping unchanged');
+    fwi_assert_same([
+        ['id' => 'e1', 'label' => 'e2', 'value' => 'labelled'],
+        ['id' => 'e2', 'label' => '',   'value' => 'unlabelled'],
+        ['id' => 'e3', 'label' => '',   'value' => 'no-metadata'],
+    ], $payload['fields'], 'original ids are kept, never reconstructed from remapped keys');
+});
+
+fwi_test('fields: multi-value and file values are normalised identically in both representations', function (): void {
+    fwi_configure();
+    fwi_queue_post(200);
+
+    $urls = ['https://example.test/wp-content/uploads/2026/09/spec.pdf', 'https://example.test/wp-content/uploads/2026/09/photo.jpg'];
+
+    fwi_atomic_bridge()->handleAtomicSubmission(
+        [
+            'checkboxes' => ['Option A', 'Option B'],
+            'multi'      => ['one', ['nested-two', 'nested-three']],
+            'upload1'    => $urls,
+            'empty'      => [],
+            'flag'       => true,
+            'nothing'    => null,
+        ],
+        fwi_atomic_context(['field_metadata' => [
+            'checkboxes' => ['label' => 'Interests', 'type' => 'checkbox'],
+            'upload1'    => ['label' => 'Attachments', 'type' => 'file'],
+        ]])
+    );
+
+    $payload = fwi_post_payload();
+    $byId    = array_column($payload['fields'], null, 'id');
+
+    fwi_assert_same(['Option A', 'Option B'], $byId['checkboxes']['value'], 'checkbox group stays an array');
+    fwi_assert_same(['one', 'nested-two', 'nested-three'], $byId['multi']['value'], 'nested arrays flattened');
+    fwi_assert_same($urls, $byId['upload1']['value'], 'file URL list intact');
+    fwi_assert_same([], $byId['empty']['value'], 'empty multi-value stays an empty array');
+    fwi_assert_same('1', $byId['flag']['value'], 'boolean coerced as before');
+    fwi_assert_same('', $byId['nothing']['value'], 'null coerced as before');
+
+    $index = 0;
+    foreach ($payload['submission_data'] as $key => $value) {
+        fwi_assert_same($value, $payload['fields'][$index]['value'], 'value under "' . $key . '" matches its fields entry');
+        $index++;
+    }
+});
+
+fwi_test('fields: a sensitive original Atomic id redacts the label-keyed value in the log', function (): void {
+    fwi_configure();
+    fwi_queue_post(200);
+
+    fwi_atomic_bridge()->handleAtomicSubmission(
+        ['cc_number' => '4111111111111111', 'e2' => 'visible'],
+        fwi_atomic_context(['field_metadata' => [
+            'cc_number' => ['label' => 'Card'],
+            'e2'        => ['label' => 'Note'],
+        ]])
+    );
+
+    $logged = json_decode((string) fwi_log_rows()[0]['request_data'], true);
+    fwi_assert_same('[REDACTED]', $logged['submission_data']['Card'], 'value under the label key redacted via the original id');
+    fwi_assert_same('[REDACTED]', $logged['fields'][0]['value'], 'fields entry redacted');
+    fwi_assert_same('visible', $logged['submission_data']['Note'], 'other values untouched');
+    fwi_assert_same('4111111111111111', fwi_post_payload()['submission_data']['Card'], 'outbound value intact');
+});
+
+fwi_test('fields: Atomic entries never carry acceptance_text', function (): void {
+    // Atomic forms have no acceptance field type and checkboxes have no text of
+    // their own, so nothing is forwarded — even if metadata held such a key.
+    fwi_configure();
+    fwi_queue_post(200);
+
+    fwi_atomic_bridge()->handleAtomicSubmission(
+        ['c1' => 'on', 'c2' => ''],
+        fwi_atomic_context(['field_metadata' => [
+            'c1' => ['label' => 'I agree', 'type' => 'checkbox'],
+            'c2' => ['label' => 'Terms', 'type' => 'acceptance', 'acceptance_text' => 'I agree to the terms'],
+        ]])
+    );
+
+    $payload = fwi_post_payload();
+    fwi_assert_same(['I agree' => 'on', 'Terms' => ''], $payload['submission_data'], 'submission_data unchanged');
+    fwi_assert_same([
+        ['id' => 'c1', 'label' => 'I agree', 'value' => 'on'],
+        ['id' => 'c2', 'label' => 'Terms',   'value' => ''],
+    ], $payload['fields'], 'no acceptance_text key');
+});
+
 fwi_test('submission: per-form Form ID override beats the native Atomic form id', function (): void {
     fwi_configure([SettingsManager::OPTION_FORM_OVERRIDES => [
         'Atomic Contact Form' => ['form_id' => 'crm-form-9'],

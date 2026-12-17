@@ -47,6 +47,8 @@ Elementor Pro's built-in **Webhook** action POSTs a flat body to a URL typed int
 
 Atomic field IDs are opaque element IDs, so `submission_data` keys use each field's editor **label** where Elementor supplies one, falling back to the raw field ID. Two fields sharing a label are disambiguated with an ID suffix (e.g. `Name_e1a2b3c`) rather than overwriting one another. Multi-value fields — checkbox groups, multi-selects, and uploaded-file URL lists — are sent as JSON arrays.
 
+The payload's [`fields` array](#the-fields-array) keeps the original Atomic field ID in `id` and the label in `label` for every field, so receivers can match on the stable ID instead of the label-based `submission_data` key. Classic forms use the field ID both as the `submission_data` key and as `fields[].id`, with the field's label in `fields[].label`.
+
 ### Behaviour when the integration is off
 
 If a form already has this action saved and the webhook is later switched to **Inactive**, or the form is on the **Excluded Forms** list, the action sends nothing and reports a successful no-op — the visitor's submission is never failed.
@@ -150,8 +152,17 @@ Every webhook POST sends `Content-Type: application/json` with the following bod
   "submission_data": {
     "name": "John Doe",
     "email": "john@example.com",
-    "message": "Hello!"
+    "services": ["SEO", "PPC"],
+    "message": "Hello!",
+    "consent": "on"
   },
+  "fields": [
+    { "id": "name", "label": "Name", "value": "John Doe" },
+    { "id": "email", "label": "Email Address", "value": "john@example.com" },
+    { "id": "services", "label": "Services", "value": ["SEO", "PPC"] },
+    { "id": "message", "label": "Message", "value": "Hello!" },
+    { "id": "consent", "label": "Consent", "value": "on", "acceptance_text": "I agree to the Privacy Policy" }
+  ],
   "client_location_data": {
     "city": "Chicago",
     "region": "Illinois",
@@ -170,9 +181,41 @@ Every webhook POST sends `Content-Type: application/json` with the following bod
 }
 ```
 
-`submission_data` keys are the Elementor field IDs for classic forms (and the field labels, falling back to field IDs, for Atomic forms); values are sanitised strings, or arrays of sanitised strings for multi-value fields. `website_info.id` is the optional identifier configured in Webhook Settings (empty string when not set). `website_info.client.id` is the optional client identifier configured in Webhook Settings (empty string when not set). `website_info.page.url` is the clean URL of the page the form was submitted from (no query string), and `website_info.page.query` is an associative array of any URL parameters that were present on that page — both derived from the HTTP referrer. `form_id` is an optional per-form identifier configured in the Specific Form URL Query And Headers section (empty string when not set). `custom_parameters` is an associative array of the configured URL query parameters — the global query parameters merged with that form's per-form query parameters, where a per-form key overrides the same global key. It is always present (an empty array when none are configured). Parameters from the page URL are **not** included there; they are reported in `website_info.page.query`. `client_location_data` is populated via a live lookup to [ipapi.co](https://ipapi.co). If the IP cannot be resolved, the block contains an `"error"` key instead of location fields.
+`submission_data` keys are the Elementor field IDs for classic forms (and the field labels, falling back to field IDs, for Atomic forms); values are sanitised strings, or arrays of sanitised strings for multi-value fields. When a submission has no fields at all, `submission_data` is omitted, as in earlier versions. `fields` carries the same values again with each field's ID and label — see [The `fields` array](#the-fields-array). `website_info.id` is the optional identifier configured in Webhook Settings (empty string when not set). `website_info.client.id` is the optional client identifier configured in Webhook Settings (empty string when not set). `website_info.page.url` is the clean URL of the page the form was submitted from (no query string), and `website_info.page.query` is an associative array of any URL parameters that were present on that page — both derived from the HTTP referrer. `form_id` is an optional per-form identifier configured in the Specific Form URL Query And Headers section (empty string when not set). `custom_parameters` is an associative array of the configured URL query parameters — the global query parameters merged with that form's per-form query parameters, where a per-form key overrides the same global key. It is always present (an empty array when none are configured). Parameters from the page URL are **not** included there; they are reported in `website_info.page.query`. `client_location_data` is populated via a live lookup to [ipapi.co](https://ipapi.co). If the IP cannot be resolved, the block contains an `"error"` key instead of location fields.
 
 HTTP `200`, `201`, `202`, and `204` responses are treated as success. Any other status code, or a transport-level error, is recorded as a failure.
+
+### The `fields` array
+
+Since 3.0.0, every submission payload has a top-level `fields` key: a JSON array with one object per submitted field, in the same order as the `submission_data` keys.
+
+| Key | Description |
+|---|---|
+| `id` | The field's identifier (see the table below). Passed through as supplied, like `submission_data` keys. |
+| `label` | The field's human-readable label, sanitised as text. An empty string when no label is known. |
+| `value` | Exactly the value stored under the matching `submission_data` key: a sanitised string, or an array of sanitised strings for multi-value fields (checkbox groups, multi-selects, uploaded-file URL lists). |
+| `acceptance_text` | **Optional.** The consent wording shown next to an acceptance checkbox, sanitised as plain text (markup such as a privacy-policy link is reduced to its visible wording). The key appears only when the field has non-empty acceptance text. Otherwise it is left out entirely, never sent as `null` or `""`. |
+
+`fields` is always present and always a JSON array. It is `[]` when the submission has no fields.
+
+`acceptance_text` never appears in `submission_data`, and receivers should treat it as optional on every entry. Where it comes from:
+
+- **Classic Elementor:** each Acceptance field's **Acceptance Text** setting. It is sent whether or not the visitor ticked the box; `value` tells you which (`"on"` when ticked, `""` when not).
+- **Atomic Elementor:** never included. Atomic forms have no acceptance field type, and Atomic checkboxes carry no text of their own.
+- **Public API:** included for structured entries that supply a string `acceptance_text`; never for legacy values. See [Field Input Formats](#field-input-formats).
+
+How keys, IDs, and labels are chosen depends on where the submission came from:
+
+| Source | `submission_data` key | `fields[].id` | `fields[].label` |
+|---|---|---|---|
+| Classic Elementor form | Field ID | Field ID (same as the key) | The field's label (the record's `title`); `""` when unavailable |
+| Atomic Elementor form | Field label, falling back to the field ID; duplicate labels get an ID suffix (e.g. `Name_e2`) | The original Atomic field ID | The field's editor label; `""` when none is set |
+| Public API: legacy value | The array key | The array key, as a string | `""` |
+| Public API: structured entry | The array key | The supplied `id` | The supplied `label` |
+
+For Atomic forms, `fields` keeps each field's original ID next to its label. Two fields that share a label remain two separate `fields` entries, each with its own ID, even though their `submission_data` keys are disambiguated.
+
+> **Compatibility:** `submission_data` is unchanged: same keys, same value types, same array handling. Existing mappings keep working. Receivers that ignore unknown keys need no changes. A receiver that validates the body against an exact JSON schema (for example `additionalProperties: false`) must be updated to allow the new top-level `fields` property. Payloads are also larger, because each submitted value now appears twice.
 
 ---
 
@@ -186,7 +229,7 @@ The **Webhook Failure Mode** setting controls what an Elementor form visitor exp
 How retries work:
 
 - **Only the endpoints that failed are retried.** With multiple webhooks configured, endpoints that already accepted the submission are never sent a duplicate.
-- **The exact original request is replayed** — same URL (including query parameters), same headers, same JSON body — even if the webhook settings change between the submission and the retry.
+- **The exact original request is replayed** — same URL (including query parameters), same headers, same JSON body (including its `fields` array) — even if the webhook settings change between the submission and the retry. Retries queued by an earlier version, before `fields` existed, are replayed exactly as they were queued.
 - **Every attempt is logged.** Retry attempts appear as their own Analytics entries with the attempt number appended to the webhook label, e.g. `CRM (retry 2/6)`, making them easy to correlate with the original failed entry.
 - **The schedule is tunable per site.** The delays are filterable via `fwi_retry_schedule` (an array of seconds before each retry), so an individual site can shorten or stretch the backoff without code changes to the plugin.
 - **Scope: Elementor submissions only** (classic and Atomic). Submissions sent through the [`fwi_submission` action hook](#public-action-hook) or [`fwi_submit_form()`](#result-aware-helper-function) are never retried automatically — those callers receive the real result and are expected to handle failures themselves.
@@ -207,7 +250,34 @@ do_action('fwi_submission', $formIdentifier, $fields);
 | Parameter | Type | Description |
 |---|---|---|
 | `$formIdentifier` | `array{form_name: string, form_id: string}` | Associative array identifying the form. `form_name` is used for exclusion checks and per-form overrides. `form_id` is the native form identifier supplied by the caller; it is used in the payload only when no `form_id` override is configured in settings. |
-| `$fields` | `array<string, mixed>` | Associative array of field names/IDs to raw values. |
+| `$fields` | `array<string, mixed>` | Associative array of field names/IDs to either raw values (legacy) or structured `id` / `label` / `value` entries. Both kinds can be mixed. See [Field Input Formats](#field-input-formats). |
+
+```php
+// Legacy values (unchanged from 2.x): labels are sent as ""
+do_action('fwi_submission', ['form_name' => 'Contact', 'form_id' => 'contact-1'], [
+    'name'      => 'Jane Smith',
+    'interests' => ['Music', 'Travel'],   // multi-value
+]);
+
+// Structured entries: supply each field's label (and, optionally, acceptance text)
+do_action('fwi_submission', ['form_name' => 'Contact', 'form_id' => 'contact-1'], [
+    'email'     => ['id' => 'email', 'label' => 'Email Address', 'value' => 'jane@example.com'],
+    'interests' => ['id' => 'interests', 'label' => 'Interests', 'value' => ['Music', 'Travel']],
+    'consent'   => [
+        'id'              => 'consent',
+        'label'           => 'Consent',
+        'value'           => 'on',
+        'acceptance_text' => 'I agree to the Privacy Policy',
+    ],
+]);
+
+// Mixed: legacy and structured entries in the same call
+do_action('fwi_submission', ['form_name' => 'Contact', 'form_id' => 'contact-1'], [
+    'name'      => 'Jane Smith',
+    'interests' => ['Music', 'Travel'],
+    'email'     => ['id' => 'email', 'label' => 'Email Address', 'value' => 'jane@example.com'],
+]);
+```
 
 The hook also accepts two optional parameters for runtime URL query params and headers:
 
@@ -221,6 +291,62 @@ do_action('fwi_submission', $formIdentifier, $fields, $urlQuery, $requestHeaders
 | `$requestHeaders` | `array<string, string>` | Extra headers merged after global and per-form headers for this call only. |
 
 > **Note:** `do_action` discards return values. Use [`fwi_submit_form()`](#result-aware-helper-function) when you need to know whether the submission succeeded.
+
+---
+
+## Field Input Formats
+
+The `$fields` argument of both public APIs (`do_action('fwi_submission', …)` and `fwi_submit_form()`) accepts two kinds of entries, which can be mixed freely. Signatures and argument positions are unchanged, and there is no extra metadata argument.
+
+**Legacy value:** any scalar, `null`, or array, processed exactly as in 2.x. Arrays become multi-value fields: arrays of sanitised strings, with their keys preserved. Every other value becomes a sanitised string (`null` becomes `""`). In `fields`, a legacy entry's `id` is the array key cast to a string and its `label` is `""`, because no label was supplied.
+
+**Structured entry:** an array with `id`, `label`, and `value` keys:
+
+```php
+'email' => ['id' => 'email', 'label' => 'Email Address', 'value' => 'jane@example.com'],
+```
+
+- The outer array key (`'email'` above) is always the `submission_data` key, even when the supplied `id` differs.
+- `id` and `label` are used for `fields[].id` and `fields[].label`. The label is sanitised as text. The ID is passed through as supplied.
+- `value` goes through the same sanitisation as a legacy value, so arrays stay multi-value fields. `submission_data` and `fields` always carry the identical result. A nested `value` is never itself treated as a structured entry.
+- `acceptance_text` is an **optional** fourth key, intended for consent or acceptance checkboxes:
+
+  ```php
+  'consent' => ['id' => 'consent', 'label' => 'Consent', 'value' => 'on', 'acceptance_text' => 'I agree to the <a href="/privacy">Privacy Policy</a>'],
+  // fields entry: { "id": "consent", "label": "Consent", "value": "on", "acceptance_text": "I agree to the Privacy Policy" }
+  ```
+
+  It must be a string, and it is sanitised as plain text, so tags are removed and only their visible wording is kept. It is copied to the `fields` entry only when the sanitised text is non-empty. A missing, non-string, or blank `acceptance_text` simply leaves the key out. It never changes `submission_data` and never affects whether an entry counts as structured.
+
+### Detection rules
+
+An entry is treated as **structured** only when **both** of the following hold:
+
+1. It is an array containing **all three** keys `id`, `label`, and `value`. Presence is checked with `array_key_exists()`, so `'value' => null` counts as supplied. Empty strings are accepted. Extra keys do not affect detection: `acceptance_text` is read from a structured entry, and any other extra key is ignored.
+2. `id` and `label` are both **strings**.
+
+Anything else is a legacy value. That includes ordinary multi-value arrays such as checkbox selections, arrays missing one of the three keys, and arrays whose `id` or `label` is an integer, `null`, a boolean, or an array. The whole entry is then processed as a legacy multi-value value.
+
+### Reserved shape
+
+Because of these rules, the shape `['id' => string, 'label' => string, 'value' => …]` is **reserved**. Since 3.0.0, a legacy integration that passes an associative multi-value array with these keys and string `id`/`label` (with or without other keys) will see it read as a structured entry. For example, `'meta' => ['id' => '7', 'label' => 'Seven', 'value' => 'x']` now sends `"meta": "x"` in `submission_data` instead of the whole array. Such arrays are uncommon, but review any integration that sends them. To keep the old output, wrap the array as the value of a structured entry: `'meta' => ['id' => 'meta', 'label' => '', 'value' => ['id' => '7', 'label' => 'Seven', 'value' => 'x']]`. The built-in Elementor bridges always wrap values this way, so Elementor submissions are not affected.
+
+### Resulting payload
+
+The mixed example above produces:
+
+```json
+"submission_data": {
+  "name": "Jane Smith",
+  "interests": ["Music", "Travel"],
+  "email": "jane@example.com"
+},
+"fields": [
+  { "id": "name", "label": "", "value": "Jane Smith" },
+  { "id": "interests", "label": "", "value": ["Music", "Travel"] },
+  { "id": "email", "label": "Email Address", "value": "jane@example.com" }
+]
+```
 
 ---
 
@@ -241,9 +367,39 @@ if (!$result->ok) {
 | Parameter | Type | Description |
 |---|---|---|
 | `$formIdentifier` | `array{form_name: string, form_id: string}` | Associative array with `form_name` and `form_id` keys identifying the form. |
-| `$fields` | `array<string, mixed>` | Associative array of field names/IDs to raw values. |
+| `$fields` | `array<string, mixed>` | Associative array of field names/IDs to either raw values (legacy) or structured `id` / `label` / `value` entries. Both kinds can be mixed. See [Field Input Formats](#field-input-formats). |
 | `$urlQuery` | `array<string, mixed>` | Optional extra query parameters for this call only. |
 | `$requestHeaders` | `array<string, string>` | Optional extra headers for this call only. |
+
+```php
+$form = ['form_name' => 'Contact', 'form_id' => 'contact-1'];
+
+// Legacy values (unchanged from 2.x): labels are sent as ""
+$result = fwi_submit_form($form, [
+    'name'      => 'Jane Smith',
+    'interests' => ['Music', 'Travel'],   // multi-value
+]);
+
+// Structured entries: supply each field's label (and, optionally, acceptance text)
+$result = fwi_submit_form($form, [
+    'email'     => ['id' => 'email', 'label' => 'Email Address', 'value' => 'jane@example.com'],
+    'interests' => ['id' => 'interests', 'label' => 'Interests', 'value' => ['Music', 'Travel']],
+    'consent'   => [
+        'id'              => 'consent',
+        'label'           => 'Consent',
+        'value'           => 'on',
+        'acceptance_text' => 'I agree to the Privacy Policy',
+    ],
+]);
+
+// Mixed, with the optional query and header arguments
+$result = fwi_submit_form($form, [
+    'name'  => 'Jane Smith',
+    'email' => ['id' => 'email', 'label' => 'Email Address', 'value' => 'jane@example.com'],
+], ['source' => 'landing-page'], ['X-Campaign' => 'spring']);
+```
+
+The input format does not change the return value or retry behaviour described below.
 
 **Return value:** `WebhookResponse` — a read-only object with five properties:
 
@@ -280,6 +436,13 @@ Each accordion shows its entries newest-first. Per-entry data includes:
 When multiple webhook endpoints are configured, each endpoint generates its **own separate log entry** per form submission, making it easy to see which endpoint succeeded or failed independently.
 
 [Background retry](#failure-handling--background-retries) attempts also appear as their own entries, labelled with the attempt number appended to the webhook label (e.g. `CRM (retry 2/6)`), so a failed delivery and its subsequent retries can be traced together by label and timestamp.
+
+### Redaction and Size Limits
+
+Only the logged copy of a request is altered. The webhook endpoint always receives the real, complete payload.
+
+- **Sensitive values are redacted.** A field counts as sensitive when its name contains `password`, `pass`, `pwd`, `secret`, `token`, `api_key`, `ssn`, `social_security`, `credit_card`, `cc_number`, `cvv`, or `card_number` (case-insensitive). The name checked is its `submission_data` key, its `fields[].id`, or its `fields[].label`. A sensitive field's value is replaced with `[REDACTED]` in **both** `submission_data` and `fields`. The two are paired by position, so a value hidden under its `submission_data` key cannot leak through its `fields` entry, even when the ID or label differs from the key. Because labels count too, a classic field keyed `field_1a2b` but labelled "Password" is redacted. So is any field whose label merely contains a pattern (e.g. "Passport", "Compass"). Sensitive `custom_parameters` and webhook URL query parameters are redacted as before. `acceptance_text` is the form's own wording rather than something the visitor typed, so it is logged unredacted. Retry attempts are logged with the same redaction.
+- **Request payloads are capped at 64 KB.** If the logged JSON is larger, the `fields` array is replaced first with `[{"_truncated": "Request payload exceeded the 64 KB log limit."}]`, since its values duplicate `submission_data`. If it is still too large, `submission_data` is replaced with `{"_truncated": "…"}` as in earlier versions.
 
 ### Filtering and Pagination
 
@@ -449,6 +612,7 @@ tests/                             # Dependency-free test harness — run with: 
 ├── wp/                            # The single WordPress include the plugin requires at runtime
 └── suites/
     ├── atomic.php                 # Atomic Forms integration (runs with the Elementor stubs)
+    ├── payload-fields.php         # fields array, field input formats, log redaction/size, retry replay
     └── without-elementor.php      # Classic bridge, public API, and no-Elementor fallbacks
 ```
 
@@ -474,7 +638,21 @@ The plugin creates a single custom table — `{prefix}FWI_webhook_logs` — on a
 
 ## Changelog
 
-### Unreleased
+### 3.0.0
+- **New top-level `fields` array in submission payloads.** Every submission now also sends `fields`, a JSON array of `{ "id", "label", "value" }` objects, one per submitted field, in `submission_data` order. Values are identical to those in `submission_data`. The key is always present and is `[]` when there are no fields. See [The `fields` array](#the-fields-array).
+- **`submission_data` is unchanged.** Keys, value types, multi-value array handling, and omission of the key for an empty submission all stay as before. Existing mappings keep working.
+- **Structured field input for the public API.** `do_action('fwi_submission', …)` and `fwi_submit_form()` now accept structured entries (`['id' => string, 'label' => string, 'value' => mixed]`) inside the existing `$fields` argument, alongside or instead of legacy values. Signatures and argument positions are unchanged, and there is no new argument. See [Field Input Formats](#field-input-formats) for the detection rules.
+- **Optional `acceptance_text` on `fields` entries.** Classic Elementor Acceptance fields now include their **Acceptance Text** setting, sanitised as plain text. Public API callers can pass it as an optional fourth key on a structured entry. The key is left out whenever there is no non-empty text, including for every Atomic form field, legacy value, and non-acceptance classic field. It never appears in `submission_data`.
+- **Reserved shape (why this is a major version).** A legacy associative value that already has `id`, `label`, and `value` keys with string `id`/`label` is now read as a structured entry, so only its `value` reaches `submission_data`. Integrations that send such arrays should wrap them as described in [Reserved shape](#reserved-shape).
+- **Classic Elementor labels.** `fields[].label` comes from each record field's `title`, or `""` when unavailable. Field IDs and values are unchanged.
+- **Atomic Elementor IDs and labels.** `fields[].id` keeps the original Atomic field ID and `fields[].label` keeps the label. `submission_data` keeps its label-based keys, ID fallback, and duplicate-label disambiguation. Duplicate labels remain separate `fields` entries.
+- **Log redaction covers both representations.** Sensitive values are redacted in `fields` as well as `submission_data`. Sensitivity now also considers each field's ID and label, so the Analytics log may redact more than before. For example, a classic field labelled "Password" is now redacted even though its ID is generic. Outbound payloads are never redacted.
+- **Log size handling.** When a logged request exceeds 64 KB, `fields` is truncated first, then `submission_data` as before. The duplicated values cannot bypass the cap.
+- **Retries.** Newly queued retries replay the stored body, including `fields`, byte for byte. Retries queued before upgrading replay unchanged, without `fields`.
+- **Schema-strict receivers.** Endpoints that reject unknown top-level properties must be updated to allow `fields`. Payloads are larger because submitted values appear twice.
+- **Unchanged.** Return values, retry scope (Elementor submissions only), URL query and header precedence, active-state checks, exclusions, per-form settings, multi-endpoint dispatch, the connectivity-test payload, and the database schema.
+
+### 2.5.0
 - **Elementor Pro Atomic Forms support** — Atomic form submissions can now be forwarded to the configured webhook endpoints. In the Elementor editor, select the Atomic form element and add **Forms Webhook Integrator** under *Actions after submit*. The action is registered under the unique slug `fwi-webhook` via `elementor_pro/atomic_forms/actions/register`, and the editor choice is added through the `elementor/atomic-widgets/controls` filter on the Atomic Form root element only.
 - **Same pipeline as classic forms** — Atomic submissions reuse the existing `WebhookHandler`, so the payload shape, Analytics logging, Excluded Forms list, per-form Form ID / query parameter / request header / page-parameter overrides, multi-endpoint dispatch, and background-retry policy are all identical.
 - **Atomic form discovery** — the settings page now lists Atomic form elements (`e-form`, `form-name` setting) alongside classic form widgets, supporting both typed (`{"$$type":"string","value":"…"}`) and plain stored values.

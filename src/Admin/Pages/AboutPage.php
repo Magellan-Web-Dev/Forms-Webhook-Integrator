@@ -60,6 +60,8 @@ final class AboutPage
                     <strong>Atomic field names.</strong> Atomic field IDs are opaque element IDs, so <code>submission_data</code> keys use each field's editor <em>label</em> where Elementor supplies one,
                     falling back to the raw field ID. Two fields sharing a label are disambiguated with an ID suffix (e.g. <code>Name_e1a2b3c</code>) rather than overwriting one another.
                     Multi-value fields — checkbox groups, multi-selects, and uploaded-file URL lists — are sent as JSON arrays.
+                    The payload's <code>fields</code> array keeps the original Atomic field ID in <code>id</code> and the label in <code>label</code> for every field. Fields that share a label stay separate entries.
+                    Classic forms use the field ID both as the <code>submission_data</code> key and as <code>fields[].id</code>, with the field's label in <code>fields[].label</code>.
                 </div>
                 <div class="fwi-about-note">
                     <strong>Requires Elementor Pro's Atomic Form module</strong> (verified against Elementor and Elementor Pro 4.2.3). When Elementor Pro or its Atomic Form module is unavailable the Atomic
@@ -123,8 +125,17 @@ final class AboutPage
   "submission_data": {
     "name": "John Doe",
     "email": "john@example.com",
-    "message": "Hello!"
+    "services": [ "SEO", "PPC" ],
+    "message": "Hello!",
+    "consent": "on"
   },
+  "fields": [
+    { "id": "name", "label": "Name", "value": "John Doe" },
+    { "id": "email", "label": "Email Address", "value": "john@example.com" },
+    { "id": "services", "label": "Services", "value": [ "SEO", "PPC" ] },
+    { "id": "message", "label": "Message", "value": "Hello!" },
+    { "id": "consent", "label": "Consent", "value": "on", "acceptance_text": "I agree to the Privacy Policy" }
+  ],
   "client_location_data": {
     "city": "Chicago",
     "region": "Illinois",
@@ -140,6 +151,8 @@ final class AboutPage
 }</pre>
                 <p>
                     <code>submission_data</code> keys are the form field IDs for classic Elementor forms and other integrations, and the field labels (falling back to field IDs) for Atomic forms; values are sanitised strings, or arrays of sanitised strings for multi-value fields.
+                    When a submission has no fields at all, <code>submission_data</code> is omitted, as in earlier versions.
+                    <code>fields</code> carries the same values again with each field's ID and label (see below).
                     <code>website_info.id</code> is an optional identifier configured in Webhook Settings; it is always present in the payload (empty string when not set).
                     <code>website_info.client.id</code> is an optional client identifier configured in Webhook Settings; it is always present in the payload (empty string when not set).
                     <code>website_info.page.url</code> is the clean URL of the page the form was submitted from (no query string);
@@ -150,6 +163,37 @@ final class AboutPage
                     If the IP cannot be resolved the block contains an <code>"error"</code> key instead.
                     HTTP <code>200</code>, <code>201</code>, <code>202</code>, and <code>204</code> are treated as success.
                 </p>
+
+                <h3 class="fwi-about-subheading">The <code>fields</code> array</h3>
+                <p>
+                    Since 3.0.0, every submission payload has a top-level <code>fields</code> key: a JSON array with one <code>{ "id", "label", "value" }</code> object per submitted field, in the same order as the <code>submission_data</code> keys.
+                    <code>value</code> is exactly the value stored under the matching <code>submission_data</code> key: a sanitised string, or an array of sanitised strings for multi-value fields.
+                    <code>label</code> is sanitised as text and is an empty string when no label is known. <code>id</code> is passed through as supplied, like <code>submission_data</code> keys.
+                    <code>fields</code> is always present and always a JSON array. It is <code>[]</code> when the submission has no fields.
+                </p>
+                <p>
+                    An entry may also carry an <strong>optional</strong> <code>acceptance_text</code> key: the consent wording shown next to an acceptance checkbox, sanitised as plain text (markup such as a privacy-policy link is reduced to its visible wording).
+                    The key appears only when the field has non-empty acceptance text. Otherwise it is left out entirely, never sent as <code>null</code> or <code>""</code>. It never appears in <code>submission_data</code>, and receivers should treat it as optional on every entry.
+                </p>
+                <ul class="fwi-about-list">
+                    <li><strong>Classic Elementor:</strong> each Acceptance field's <em>Acceptance Text</em> setting. It is sent whether or not the visitor ticked the box; <code>value</code> tells you which (<code>"on"</code> when ticked, <code>""</code> when not).</li>
+                    <li><strong>Atomic Elementor:</strong> never included. Atomic forms have no acceptance field type, and Atomic checkboxes carry no text of their own.</li>
+                    <li><strong>Public API:</strong> included for structured entries that supply a string <code>acceptance_text</code>; never for legacy values (see <em>Field input formats</em> below).</li>
+                </ul>
+                <table class="fwi-about-table">
+                    <thead><tr><th>Source</th><th><code>submission_data</code> key</th><th><code>fields[].id</code></th><th><code>fields[].label</code></th></tr></thead>
+                    <tbody>
+                        <tr><td>Classic Elementor form</td><td>Field ID</td><td>Field ID (same as the key)</td><td>The field's label (the record's <code>title</code>); empty when unavailable</td></tr>
+                        <tr><td>Atomic Elementor form</td><td>Field label, falling back to the field ID; duplicate labels get an ID suffix</td><td>The original Atomic field ID</td><td>The field's editor label; empty when none is set</td></tr>
+                        <tr><td>Public API: legacy value</td><td>The array key</td><td>The array key, as a string</td><td>Empty string</td></tr>
+                        <tr><td>Public API: structured entry</td><td>The array key</td><td>The supplied <code>id</code></td><td>The supplied <code>label</code></td></tr>
+                    </tbody>
+                </table>
+                <div class="fwi-about-note">
+                    <strong>Compatibility:</strong> <code>submission_data</code> is unchanged: same keys, same value types, same array handling. Existing mappings keep working, and receivers that ignore unknown keys need no changes.
+                    A receiver that validates the body against an exact JSON schema (for example <code>additionalProperties: false</code>) must be updated to allow the new top-level <code>fields</code> property.
+                    Payloads are also larger, because each submitted value now appears twice.
+                </div>
             </div>
 
             <!-- Public Action Hook -->
@@ -164,7 +208,7 @@ final class AboutPage
                     <thead><tr><th>Parameter</th><th>Type</th><th>Description</th></tr></thead>
                     <tbody>
                         <tr><td><code>$formIdentifier</code></td><td><code>array{form_name: string, form_id: string}</code></td><td>Associative array identifying the form. <code>form_name</code> is used for exclusion checks and per-form overrides. <code>form_id</code> is the native form identifier (used in the payload when no <code>form_id</code> override is configured in settings).</td></tr>
-                        <tr><td><code>$fields</code></td><td><code>array&lt;string, mixed&gt;</code></td><td>Associative array of field names / IDs to raw values. These become the <code>submission_data</code> keys in the payload.</td></tr>
+                        <tr><td><code>$fields</code></td><td><code>array&lt;string, mixed&gt;</code></td><td>Associative array of field names / IDs to either raw values (legacy) or structured <code>id</code> / <code>label</code> / <code>value</code> entries. Both kinds can be mixed. The array keys become the <code>submission_data</code> keys in the payload. See <em>Field input formats</em> below.</td></tr>
                     </tbody>
                 </table>
 
@@ -182,17 +226,70 @@ final class AboutPage
                     <strong>Note:</strong> WordPress discards return values from <code>do_action</code>. Use <code>fwi_submit_form()</code> (see below) when you need to know whether the submission succeeded.
                 </div>
 
-                <h3 class="fwi-about-subheading">Example — Custom Form Plugin</h3>
+                <h3 class="fwi-about-subheading">Example — Custom Form Plugin (legacy values)</h3>
                 <pre class="fwi-about-code">// After your form validates and you have the field values:
 do_action(
     'fwi_submission',
     [ 'form_name' => 'My Custom Contact Form', 'form_id' => $formId ],
-    [                                    // field data
+    [                                    // field data — labels are sent as ""
         'first_name' => $firstName,
         'email'      => $email,
+        'interests'  => [ 'Music', 'Travel' ],   // multi-value
         'message'    => $message,
     ]
 );</pre>
+
+                <h3 class="fwi-about-subheading">Example — Structured Entries With Labels</h3>
+                <pre class="fwi-about-code">do_action(
+    'fwi_submission',
+    [ 'form_name' => 'My Custom Contact Form', 'form_id' => $formId ],
+    [
+        'email'     => [ 'id' => 'email', 'label' => 'Email Address', 'value' => $email ],
+        'interests' => [ 'id' => 'interests', 'label' => 'Interests', 'value' => [ 'Music', 'Travel' ] ],
+        'consent'   => [                 // optional acceptance_text for a consent checkbox
+            'id'              => 'consent',
+            'label'           => 'Consent',
+            'value'           => 'on',
+            'acceptance_text' => 'I agree to the Privacy Policy',
+        ],
+    ]
+);</pre>
+
+                <h3 class="fwi-about-subheading">Example — Mixed Legacy And Structured Entries</h3>
+                <pre class="fwi-about-code">do_action(
+    'fwi_submission',
+    [ 'form_name' => 'My Custom Contact Form', 'form_id' => $formId ],
+    [
+        'name'      => 'Jane Smith',
+        'interests' => [ 'Music', 'Travel' ],
+        'email'     => [ 'id' => 'email', 'label' => 'Email Address', 'value' => 'jane@example.com' ],
+    ]
+);
+
+// Payload:
+// "submission_data": { "name": "Jane Smith", "interests": [ "Music", "Travel" ], "email": "jane@example.com" },
+// "fields": [
+//   { "id": "name", "label": "", "value": "Jane Smith" },
+//   { "id": "interests", "label": "", "value": [ "Music", "Travel" ] },
+//   { "id": "email", "label": "Email Address", "value": "jane@example.com" }
+// ]</pre>
+
+                <h3 class="fwi-about-subheading">Field input formats</h3>
+                <p>
+                    The <code>$fields</code> argument of both public APIs accepts two kinds of entries, which can be mixed freely. Signatures and argument positions are unchanged, and there is no extra metadata argument.
+                </p>
+                <ul class="fwi-about-list">
+                    <li><strong>Legacy value:</strong> any scalar, <code>null</code>, or array, processed exactly as in 2.x. Arrays become multi-value fields: arrays of sanitised strings, with their keys preserved. Every other value becomes a sanitised string (<code>null</code> becomes <code>""</code>). In <code>fields</code>, a legacy entry's <code>id</code> is the array key cast to a string and its <code>label</code> is an empty string, because no label was supplied.</li>
+                    <li><strong>Structured entry:</strong> <code>[ 'id' =&gt; string, 'label' =&gt; string, 'value' =&gt; mixed ]</code>. The outer array key is always the <code>submission_data</code> key, even when <code>id</code> differs. <code>id</code> and <code>label</code> are used in <code>fields</code>, with the label sanitised as text. <code>value</code> goes through the same sanitisation as a legacy value, so arrays stay multi-value fields and both representations carry the identical result. A nested <code>value</code> is never itself treated as a structured entry.</li>
+                    <li><strong>Acceptance text:</strong> a structured entry may add an optional fourth key, <code>'acceptance_text' =&gt; string</code>, intended for consent or acceptance checkboxes. It is sanitised as plain text, so tags are removed and only their visible wording is kept, and it is copied to the <code>fields</code> entry only when the result is non-empty. A missing, non-string, or blank <code>acceptance_text</code> simply leaves the key out. It never changes <code>submission_data</code> and never affects whether an entry counts as structured.</li>
+                    <li><strong>Detection:</strong> an entry is structured only when it is an array containing <em>all three</em> keys <code>id</code>, <code>label</code>, and <code>value</code>, and <code>id</code> and <code>label</code> are both strings. Presence is checked with <code>array_key_exists()</code>, so a <code>null</code> value counts as supplied. Empty strings are accepted. Extra keys do not affect detection: <code>acceptance_text</code> is read from a structured entry, and any other extra key is ignored. Anything else, including ordinary checkbox arrays, arrays missing one of the keys, and non-string <code>id</code>/<code>label</code>, is processed as a legacy value.</li>
+                </ul>
+                <div class="fwi-about-note">
+                    <strong>Reserved shape.</strong> Since 3.0.0, a legacy integration that passes an associative multi-value array with the keys <code>id</code>, <code>label</code>, and <code>value</code> and string <code>id</code>/<code>label</code> (with or without other keys) will see it read as a structured entry.
+                    For example, <code>'meta' =&gt; [ 'id' =&gt; '7', 'label' =&gt; 'Seven', 'value' =&gt; 'x' ]</code> now sends <code>"meta": "x"</code> in <code>submission_data</code> instead of the whole array.
+                    To keep the old output, wrap the array as the value of a structured entry: <code>'meta' =&gt; [ 'id' =&gt; 'meta', 'label' =&gt; '', 'value' =&gt; [ … ] ]</code>.
+                    The built-in Elementor bridges always wrap values this way, so Elementor submissions are not affected.
+                </div>
 
                 <h3 class="fwi-about-subheading">Example — With Runtime Overrides</h3>
                 <pre class="fwi-about-code">do_action(
@@ -221,11 +318,37 @@ if ( ! $result->ok ) {
                     <thead><tr><th>Parameter</th><th>Type</th><th>Description</th></tr></thead>
                     <tbody>
                         <tr><td><code>$formIdentifier</code></td><td><code>array{form_name: string, form_id: string}</code></td><td>Associative array with <code>form_name</code> and <code>form_id</code> keys identifying the form.</td></tr>
-                        <tr><td><code>$fields</code></td><td><code>array&lt;string, mixed&gt;</code></td><td>Associative array of field names / IDs to raw values.</td></tr>
+                        <tr><td><code>$fields</code></td><td><code>array&lt;string, mixed&gt;</code></td><td>Associative array of field names / IDs to either raw values (legacy) or structured <code>id</code> / <code>label</code> / <code>value</code> entries. Both kinds can be mixed. The rules are the same as for the action hook (see <em>Field input formats</em> above).</td></tr>
                         <tr><td><code>$urlQuery</code></td><td><code>array&lt;string, mixed&gt;</code></td><td>Optional extra query parameters for this call only.</td></tr>
                         <tr><td><code>$requestHeaders</code></td><td><code>array&lt;string, string&gt;</code></td><td>Optional extra headers for this call only.</td></tr>
                     </tbody>
                 </table>
+                <pre class="fwi-about-code" style="margin-top:12px;">$form = [ 'form_name' =&gt; 'Contact', 'form_id' =&gt; 'contact-1' ];
+
+// Legacy values (unchanged from 2.x) — labels are sent as ""
+$result = fwi_submit_form( $form, [
+    'name'      =&gt; 'Jane Smith',
+    'interests' =&gt; [ 'Music', 'Travel' ],   // multi-value
+] );
+
+// Structured entries with labels (and optional acceptance text)
+$result = fwi_submit_form( $form, [
+    'email'     =&gt; [ 'id' =&gt; 'email', 'label' =&gt; 'Email Address', 'value' =&gt; 'jane@example.com' ],
+    'interests' =&gt; [ 'id' =&gt; 'interests', 'label' =&gt; 'Interests', 'value' =&gt; [ 'Music', 'Travel' ] ],
+    'consent'   =&gt; [
+        'id'              =&gt; 'consent',
+        'label'           =&gt; 'Consent',
+        'value'           =&gt; 'on',
+        'acceptance_text' =&gt; 'I agree to the Privacy Policy',
+    ],
+] );
+
+// Mixed, with the optional query and header arguments
+$result = fwi_submit_form( $form, [
+    'name'  =&gt; 'Jane Smith',
+    'email' =&gt; [ 'id' =&gt; 'email', 'label' =&gt; 'Email Address', 'value' =&gt; 'jane@example.com' ],
+], [ 'source' =&gt; 'landing-page' ], [ 'X-Campaign' =&gt; 'spring' ] );</pre>
+                <p>The input format does not change the return value or retry behaviour described below.</p>
                 <p style="margin-top:12px;"><strong>Return value:</strong> <code>WebhookResponse</code> — a read-only object. Properties are readonly and cannot be modified after the object is created.</p>
                 <table class="fwi-about-table">
                     <thead><tr><th>Property</th><th>Type</th><th>Description</th></tr></thead>
@@ -254,6 +377,8 @@ if ( ! $result->ok ) {
                     <li>Each entry shows the timestamp, form name, HTTP response code, full webhook URL, request payload, and raw response body.</li>
                     <li>When multiple webhook endpoints are configured, each endpoint generates its <strong>own separate log entry</strong> per form submission. Entries for labelled endpoints display a coloured badge showing the webhook label.</li>
                     <li>Background retry attempts (see the <em>Webhook Failure Mode</em> setting) appear as their own entries, labelled with the attempt number appended to the webhook label — e.g. <em>CRM (retry 2/6)</em> — so a failed delivery and its retries can be traced together by label and timestamp.</li>
+                    <li><strong>Redaction:</strong> a field counts as sensitive when its <code>submission_data</code> key, its <code>fields[].id</code>, or its <code>fields[].label</code> contains <code>password</code>, <code>pass</code>, <code>pwd</code>, <code>secret</code>, <code>token</code>, <code>api_key</code>, <code>ssn</code>, <code>social_security</code>, <code>credit_card</code>, <code>cc_number</code>, <code>cvv</code>, or <code>card_number</code> (case-insensitive). Its value is shown as <code>[REDACTED]</code> in <em>both</em> <code>submission_data</code> and <code>fields</code>, so it cannot leak through either one. Because labels count too, a field labelled "Password" is redacted even when its ID is generic, and so is any field whose label merely contains a pattern (e.g. "Passport"). <code>acceptance_text</code> is the form's own wording rather than something the visitor typed, so it is logged unredacted. Only the logged copy is altered; the webhook always receives the real values. Retry attempts are logged with the same redaction.</li>
+                    <li><strong>Size limit:</strong> logged request payloads are capped at 64 KB. When a payload is larger, the <code>fields</code> array is replaced first with a <code>_truncated</code> marker, since it duplicates <code>submission_data</code>. If the payload is still too large, <code>submission_data</code> is replaced as well.</li>
                     <li>Filter by <strong>year / month</strong>, by <strong>webhook endpoint</strong> (when more than one labelled endpoint exists), or by free-text search. Paginate at 5 / 10 / 25 / 50 / 100 entries per page.</li>
                     <li><strong>Delete</strong> a single entry via AJAX, <strong>Clear All Logs</strong> after confirmation, or export as <strong>CSV</strong> / <strong>JSON</strong> (both include the webhook label column).</li>
                     <li>A daily WP-Cron event automatically purges entries older than the configured <strong>Log Retention</strong> period (default 3 months).</li>

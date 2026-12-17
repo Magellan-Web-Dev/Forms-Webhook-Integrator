@@ -20,8 +20,10 @@ use FormsWebhookIntegrator\Webhook\WebhookHandler;
 final class FWI_Fake_Record
 {
     /**
-     * @param array<string, mixed> $settings Form settings, keyed as Elementor stores them.
-     * @param array<string, array{value: mixed}> $fields Field rows keyed by field id.
+     * @param array<string, mixed> $settings Form settings, keyed as Elementor stores them
+     *        (e.g. 'form_name', and 'form_fields' repeater items with custom_id / acceptance_text).
+     * @param array<string, array{value: mixed, title?: mixed, id?: string, type?: string}> $fields Field rows
+     *        keyed by field id, shaped like Elementor's record fields ('title' is the field label).
      */
     public function __construct(
         private array $settings,

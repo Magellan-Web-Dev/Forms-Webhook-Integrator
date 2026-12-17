@@ -221,7 +221,9 @@ final class ElementorAtomicFormsBridge
      *
      * Behaviour deliberately mirrors {@see ElementorFormsBridge::handleElementorSubmission()}:
      * the same exclusion check, the same per-form override merge, the same
-     * page-parameter precedence, and the same failure-mode handling. The form_id
+     * page-parameter precedence, and the same failure-mode handling. Fields are
+     * forwarded as structured entries so the payload's fields array carries each
+     * original Atomic field id and label (see buildFields()). The form_id
      * override itself is resolved inside WebhookHandler, so Elementor's native
      * Atomic form id is passed through as the fallback rather than being
      * re-resolved here.
@@ -347,7 +349,7 @@ final class ElementorAtomicFormsBridge
     }
 
     /**
-     * Converts Atomic form data into the flat field map WebhookHandler expects.
+     * Converts Atomic form data into the field map WebhookHandler expects.
      *
      * Atomic field ids are opaque element ids (e.g. "e4f2a1b"), so each key is
      * resolved to the field's editor label when Elementor supplied one — the
@@ -356,10 +358,14 @@ final class ElementorAtomicFormsBridge
      * fields (checkbox groups, multi-selects, uploaded-file URL lists) stay
      * arrays of strings; they are never flattened to the literal "Array".
      *
+     * Each value is passed as a structured field entry under that resolved key,
+     * so the payload's fields array keeps the original Atomic field id and the
+     * actual label separately, while submission_data keeps the resolved key.
+     *
      * @param array<string, mixed>            $formData      Atomic field values keyed by field id.
      * @param array<string, mixed>            $fieldMetadata Elementor's per-field metadata (label, type, options).
      *
-     * @return array<string, string|array<int, string>>
+     * @return array<string, array{id: string, label: string, value: string|array<int, string>}>
      */
     private function buildFields(array $formData, array $fieldMetadata): array
     {
@@ -367,14 +373,36 @@ final class ElementorAtomicFormsBridge
         $usedKeys = [];
 
         foreach ($formData as $fieldId => $value) {
-            $key = $this->resolveFieldKey((string) $fieldId, $fieldMetadata, $usedKeys);
+            $fieldId = (string) $fieldId;
+            $label   = self::resolveFieldLabel($fieldId, $fieldMetadata);
+            $key     = $this->resolveFieldKey($fieldId, $label, $usedKeys);
 
-            $fields[$key] = is_array($value)
-                ? self::flattenValues($value)
-                : self::stringifyValue($value);
+            $fields[$key] = [
+                'id'    => $fieldId,
+                'label' => $label,
+                'value' => is_array($value)
+                    ? self::flattenValues($value)
+                    : self::stringifyValue($value),
+            ];
         }
 
         return $fields;
+    }
+
+    /**
+     * Reads one Atomic field's editor label from Elementor's field metadata.
+     *
+     * @param string               $fieldId       Atomic field (element) id.
+     * @param array<string, mixed> $fieldMetadata Elementor's per-field metadata.
+     *
+     * @return string Trimmed label, or an empty string when none was supplied.
+     */
+    private static function resolveFieldLabel(string $fieldId, array $fieldMetadata): string
+    {
+        $meta     = $fieldMetadata[$fieldId] ?? null;
+        $rawLabel = is_array($meta) ? ($meta['label'] ?? null) : null;
+
+        return is_scalar($rawLabel) ? trim((string) $rawLabel) : '';
     }
 
     /**
@@ -385,17 +413,13 @@ final class ElementorAtomicFormsBridge
      * field id, so no field is ever silently dropped by a key collision.
      *
      * @param string                        $fieldId       Atomic field (element) id.
-     * @param array<string, mixed>          $fieldMetadata Elementor's per-field metadata.
+     * @param string                        $label         The field's label from resolveFieldLabel().
      * @param array<string, bool>           $usedKeys      Keys already taken, updated in place.
      *
      * @return string
      */
-    private function resolveFieldKey(string $fieldId, array $fieldMetadata, array &$usedKeys): string
+    private function resolveFieldKey(string $fieldId, string $label, array &$usedKeys): string
     {
-        $meta     = $fieldMetadata[$fieldId] ?? null;
-        $rawLabel = is_array($meta) ? ($meta['label'] ?? null) : null;
-        $label    = is_scalar($rawLabel) ? trim((string) $rawLabel) : '';
-
         $key = $label !== '' ? $label : $fieldId;
 
         if (!isset($usedKeys[$key])) {

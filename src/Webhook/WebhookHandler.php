@@ -21,7 +21,12 @@ use FormsWebhookIntegrator\Settings\SettingsManager;
  *   do_action('fwi_submission', $formIdentifier, $formFields);
  * where $formIdentifier is an associative array with 'form_name' (string) and
  * 'form_id' (string) keys, and $formFields is an associative array of field
- * names to field values.
+ * names to either legacy field values or structured field entries
+ * (['id' => string, 'label' => string, 'value' => mixed]); both may be mixed.
+ *
+ * The payload carries the submitted values twice: submission_data (the
+ * original key → value map) and fields (a JSON array of {id, label, value}
+ * objects in submission order).
  */
 final class WebhookHandler
 {
@@ -71,8 +76,9 @@ final class WebhookHandler
      *  1. Verify the webhook integration is active.
      *  2. Verify the form is not excluded.
      *  3. Build the full webhook URL (base URL + configured query params).
-     *  4. Assemble the payload: website info, client data, sanitised fields,
-     *     IP geolocation via ipapi.co, and a timestamp.
+     *  4. Assemble the payload: website info, client data, sanitised fields
+     *     (as both submission_data and the fields array), IP geolocation via
+     *     ipapi.co, and a timestamp.
      *  5. If outside-US blocking is enabled and the submitter's country is not
      *     "United States", abort and return a failure result.
      *  6. JSON-encode the payload and POST it to the webhook.
@@ -86,6 +92,14 @@ final class WebhookHandler
      *                                              it is used in the payload only when no form_id
      *                                              override is configured in settings.
      * @param array<string, mixed> $fields          Associative array of field names to values.
+     *                                              Each value is either a legacy value (scalar,
+     *                                              null, or multi-value array) or a structured
+     *                                              field ['id' => string, 'label' => string,
+     *                                              'value' => mixed], optionally with
+     *                                              'acceptance_text' => string; see
+     *                                              isStructuredField(). The outer key is always
+     *                                              the submission_data key. Legacy entries appear
+     *                                              in fields with id = the key and an empty label.
      * @param array<string, mixed> $urlQuery        Optional extra query parameters to append to
      *                                              the webhook URL (merged after the base URL and
      *                                              settings-configured params are applied).
@@ -148,14 +162,39 @@ final class WebhookHandler
         $formData['custom_parameters'] = $this->buildCustomParameters($formOverride);
 
         // Sanitize and store submission fields, preserving array structure for
-        // multi-value fields such as checkbox groups.
-        foreach ($fields as $key => $value) {
-            if (is_array($value)) {
-                $formData['submission_data'][$key] = array_map('sanitize_text_field', array_map('strval', $value));
+        // multi-value fields such as checkbox groups. Each entry produces both
+        // its submission_data key (unchanged legacy shape, absent entirely when
+        // there are no fields) and one {id, label, value} object in the fields
+        // list, carrying the identical sanitised value. Both are built in this
+        // single pass, so fields[i] always corresponds to the i-th
+        // submission_data key — WebhookLogger relies on that pairing to redact
+        // both representations consistently.
+        $fieldList = [];
+
+        foreach ($fields as $key => $entry) {
+            if (self::isStructuredField($entry)) {
+                $value = self::sanitizeFieldValue($entry['value']);
+                $field = [
+                    'id'    => $entry['id'],
+                    'label' => sanitize_text_field($entry['label']),
+                    'value' => $value,
+                ];
+
+                $acceptanceText = self::sanitizeAcceptanceText($entry);
+                if ($acceptanceText !== '') {
+                    $field['acceptance_text'] = $acceptanceText;
+                }
             } else {
-                $formData['submission_data'][$key] = sanitize_text_field((string) $value);
+                $value = self::sanitizeFieldValue($entry);
+                $field = ['id' => (string) $key, 'label' => '', 'value' => $value];
             }
+
+            $formData['submission_data'][$key] = $value;
+            $fieldList[] = $field;
         }
+
+        // Always a numerically indexed list, so it encodes as a JSON array — [] when empty.
+        $formData['fields'] = $fieldList;
 
         // Attempt to get user IP address
         $ip = null;
@@ -340,6 +379,77 @@ final class WebhookHandler
             data: $lastResponse->data,
             failedDeliveries: $failedDeliveries
         );
+    }
+
+    /**
+     * Determines whether a $fields entry is a structured field rather than a
+     * legacy value.
+     *
+     * An entry is structured only when it is an array containing all three of
+     * the keys id, label, and value, and both id and label are strings. Extra
+     * keys do not affect detection; the optional acceptance_text key is read
+     * from a structured entry (see sanitizeAcceptanceText()) and any other
+     * extra key is ignored. array_key_exists() is used so a null value still
+     * counts as supplied, and empty strings are accepted. Anything else —
+     * including ordinary multi-value arrays such as checkbox selections — is a
+     * legacy value and is processed exactly as before.
+     *
+     * Reserved shape: a legacy multi-value array that happens to carry these
+     * keys with string id and label is therefore read as a structured field.
+     *
+     * @param mixed $entry One value from the caller's $fields array.
+     *
+     * @return bool
+     */
+    private static function isStructuredField(mixed $entry): bool
+    {
+        return is_array($entry)
+            && array_key_exists('id', $entry)
+            && array_key_exists('label', $entry)
+            && array_key_exists('value', $entry)
+            && is_string($entry['id'])
+            && is_string($entry['label']);
+    }
+
+    /**
+     * Applies the plugin's existing field-value sanitisation: arrays keep their
+     * keys and become arrays of sanitised strings (multi-value fields); every
+     * other value is cast to a sanitised string.
+     *
+     * Used for both legacy values and structured fields' nested values, so the
+     * submission_data and fields representations always carry identical values.
+     *
+     * @param mixed $value Raw field value.
+     *
+     * @return string|array<int|string, string>
+     */
+    private static function sanitizeFieldValue(mixed $value): string|array
+    {
+        if (is_array($value)) {
+            return array_map('sanitize_text_field', array_map('strval', $value));
+        }
+
+        return sanitize_text_field((string) $value);
+    }
+
+    /**
+     * Reads a structured field's optional acceptance_text: the consent wording
+     * shown beside an acceptance checkbox.
+     *
+     * Only a string is accepted. It is sanitised as plain text, so markup such
+     * as a privacy-policy link is reduced to its visible wording. The caller
+     * adds the key to the fields entry only when this returns a non-empty
+     * string; it never affects submission_data or structured-field detection.
+     *
+     * @param array<int|string, mixed> $entry A structured $fields entry.
+     *
+     * @return string Sanitised text, or '' when absent, not a string, or blank.
+     */
+    private static function sanitizeAcceptanceText(array $entry): string
+    {
+        $text = $entry['acceptance_text'] ?? null;
+
+        return is_string($text) ? sanitize_text_field($text) : '';
     }
 
     /**

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Forms Webhook Integrator
  * Description: Integrates Elementor and other form submissions via an action hook with a configurable webhook endpoint, with admin settings and analytics.
- * Version:     2.5.1
+ * Version:     3.0.0
  * Requires at least: 6.3
  * Requires PHP: 8.1
  * Author:      Chris Paschall
@@ -37,7 +37,7 @@ if (version_compare(PHP_VERSION, '8.1', '<')) {
  */
 } else {
 
-    define('FWI_VERSION', '2.5.1');
+    define('FWI_VERSION', '3.0.0');
     define('FWI_PLUGIN_FILE', __FILE__);
     define('FWI_PLUGIN_DIR', plugin_dir_path(__FILE__));
     define('FWI_PLUGIN_URL', plugin_dir_url(__FILE__));
@@ -88,7 +88,12 @@ if (version_compare(PHP_VERSION, '8.1', '<')) {
      *
      * @param array{form_name: string, form_id: string} $form_identifier
      *                                              Associative array with 'form_name' and 'form_id' keys identifying the form.
-     * @param array<string, mixed> $fields          Associative array of field names to values.
+     * @param array<string, mixed> $fields          Associative array of field names to values. Each value is
+     *                                              either a legacy value (scalar or multi-value array) or a
+     *                                              structured field ['id' => string, 'label' => string, 'value' => mixed],
+     *                                              optionally with 'acceptance_text' => string (sent in the fields entry
+     *                                              only when non-empty); both forms may be mixed. The key is always the
+     *                                              submission_data key.
      * @param array<string, mixed> $url_query       Optional extra query parameters appended to the webhook URL.
      * @param array<string, string> $request_headers Optional extra request headers (key → value).
      * @return \FormsWebhookIntegrator\Webhook\WebhookResponse Object with readonly 'ok' (bool) and 'msg' (string) properties.

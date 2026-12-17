@@ -42,6 +42,182 @@ fwi_test('classic: successful submission posts the existing payload shape', func
     fwi_assert_same(1, count(fwi_log_rows()), 'request written to the analytics log');
 });
 
+fwi_test('classic: fields carry the record title as label; ids and submission_data unchanged', function (): void {
+    fwi_configure();
+    fwi_queue_post(200);
+
+    fwi_classic_bridge()->handleElementorSubmission(
+        new FWI_Fake_Record(['form_name' => 'Contact Form'], [
+            'name'     => ['id' => 'name', 'title' => 'Full Name', 'value' => ' John <b>Doe</b> '],
+            'email'    => ['id' => 'email', 'title' => 'Email Address', 'value' => 'john@example.com'],
+            'services' => ['id' => 'services', 'title' => 'Services', 'value' => ['SEO', 'PPC']],
+        ]),
+        new FWI_Fake_Ajax_Handler()
+    );
+
+    $payload = fwi_post_payload();
+
+    fwi_assert_same(
+        ['name' => 'John Doe', 'email' => 'john@example.com', 'services' => ['SEO', 'PPC']],
+        $payload['submission_data'],
+        'submission_data still keyed by field ID with the same sanitised values'
+    );
+    fwi_assert_same([
+        ['id' => 'name',     'label' => 'Full Name',     'value' => 'John Doe'],
+        ['id' => 'email',    'label' => 'Email Address', 'value' => 'john@example.com'],
+        ['id' => 'services', 'label' => 'Services',      'value' => ['SEO', 'PPC']],
+    ], $payload['fields'], 'fields carry the field ID, the record title, and the value');
+});
+
+fwi_test('classic: a missing or unusable title falls back to an empty label', function (): void {
+    fwi_configure();
+    fwi_queue_post(200);
+
+    fwi_classic_bridge()->handleElementorSubmission(
+        new FWI_Fake_Record(['form_name' => 'Contact Form'], [
+            'no_title'    => ['value' => 'a'],
+            'null_title'  => ['title' => null, 'value' => 'b'],
+            'empty_title' => ['title' => '', 'value' => 'c'],
+            'array_title' => ['title' => ['x'], 'value' => 'd'],
+        ]),
+        new FWI_Fake_Ajax_Handler()
+    );
+
+    $payload = fwi_post_payload();
+
+    fwi_assert_same(['no_title' => 'a', 'null_title' => 'b', 'empty_title' => 'c', 'array_title' => 'd'], $payload['submission_data'], 'values unchanged');
+    fwi_assert_same(['', '', '', ''], array_column($payload['fields'], 'label'), 'every label is empty');
+    fwi_assert_same(['no_title', 'null_title', 'empty_title', 'array_title'], array_column($payload['fields'], 'id'), 'field IDs preserved');
+});
+
+fwi_test('classic: a value shaped like a structured field stays a multi-value value', function (): void {
+    // The bridge wraps every raw value, so the reserved structured shape never
+    // applies to classic Elementor values: submission_data matches 2.x exactly.
+    fwi_configure();
+    fwi_queue_post(200);
+
+    fwi_classic_bridge()->handleElementorSubmission(
+        new FWI_Fake_Record(['form_name' => 'Contact Form'], [
+            'odd' => ['title' => 'Odd', 'value' => ['id' => 'a', 'label' => 'b', 'value' => 'c']],
+        ]),
+        new FWI_Fake_Ajax_Handler()
+    );
+
+    $payload = fwi_post_payload();
+    fwi_assert_same(['id' => 'a', 'label' => 'b', 'value' => 'c'], $payload['submission_data']['odd'], 'raw array kept whole');
+    fwi_assert_same(['id' => 'odd', 'label' => 'Odd', 'value' => ['id' => 'a', 'label' => 'b', 'value' => 'c']], $payload['fields'][0], 'fields entry mirrors it');
+});
+
+fwi_test('classic: a sensitive label redacts the value under its field ID in the log', function (): void {
+    fwi_configure();
+    fwi_queue_post(200);
+
+    fwi_classic_bridge()->handleElementorSubmission(
+        new FWI_Fake_Record(['form_name' => 'Contact Form'], [
+            'field_7c1a' => ['title' => 'Password', 'value' => 'classic-secret'],
+        ]),
+        new FWI_Fake_Ajax_Handler()
+    );
+
+    $logged = json_decode((string) fwi_log_rows()[0]['request_data'], true);
+    fwi_assert_same('[REDACTED]', $logged['submission_data']['field_7c1a'], 'submission_data redacted via the label');
+    fwi_assert_same('[REDACTED]', $logged['fields'][0]['value'], 'fields redacted');
+    fwi_assert_same('classic-secret', fwi_post_payload()['submission_data']['field_7c1a'], 'outbound value intact');
+});
+
+fwi_test('classic: acceptance fields carry their acceptance text; other fields do not', function (): void {
+    fwi_configure();
+    fwi_queue_post(200);
+
+    $handler = new FWI_Fake_Ajax_Handler();
+    fwi_classic_bridge()->handleElementorSubmission(
+        new FWI_Fake_Record(
+            ['form_name' => 'Contact Form', 'form_fields' => [
+                ['custom_id' => 'name', 'field_type' => 'text', 'field_label' => 'Name'],
+                ['custom_id' => 'consent', 'field_type' => 'acceptance', 'field_label' => 'Consent',
+                 'acceptance_text' => 'I agree to the <a href="/privacy">Privacy Policy</a>'],
+                // A stale setting left over from a former acceptance field is ignored.
+                ['custom_id' => 'stale', 'field_type' => 'text', 'acceptance_text' => 'Old wording'],
+            ]],
+            [
+                'name'    => ['id' => 'name', 'type' => 'text', 'title' => 'Name', 'value' => 'John Doe'],
+                'consent' => ['id' => 'consent', 'type' => 'acceptance', 'title' => 'Consent', 'value' => 'on'],
+                'stale'   => ['id' => 'stale', 'type' => 'text', 'title' => 'Stale', 'value' => 'x'],
+            ]
+        ),
+        $handler
+    );
+
+    $payload = fwi_post_payload();
+
+    fwi_assert_same(['name' => 'John Doe', 'consent' => 'on', 'stale' => 'x'], $payload['submission_data'], 'submission_data unchanged');
+    fwi_assert_same([
+        ['id' => 'name',    'label' => 'Name',    'value' => 'John Doe'],
+        ['id' => 'consent', 'label' => 'Consent', 'value' => 'on', 'acceptance_text' => 'I agree to the Privacy Policy'],
+        ['id' => 'stale',   'label' => 'Stale',   'value' => 'x'],
+    ], $payload['fields'], 'only the acceptance field gains acceptance_text, as plain text');
+    fwi_assert_same([], $handler->errors, 'no visitor-facing error');
+});
+
+fwi_test('classic: an unticked acceptance still sends its text; blank or missing text leaves the key out', function (): void {
+    fwi_configure();
+    fwi_queue_post(200);
+
+    fwi_classic_bridge()->handleElementorSubmission(
+        new FWI_Fake_Record(
+            ['form_name' => 'Contact Form', 'form_fields' => [
+                ['custom_id' => 'unticked', 'field_type' => 'acceptance', 'acceptance_text' => 'I agree'],
+                ['custom_id' => 'blank', 'field_type' => 'acceptance', 'acceptance_text' => ''],
+                ['custom_id' => 'not_string', 'field_type' => 'acceptance', 'acceptance_text' => ['I agree']],
+                ['custom_id' => 'no_text', 'field_type' => 'acceptance'],
+            ]],
+            [
+                'unticked'   => ['type' => 'acceptance', 'title' => 'A', 'value' => ''],
+                'blank'      => ['type' => 'acceptance', 'title' => 'B', 'value' => 'on'],
+                'not_string' => ['type' => 'acceptance', 'title' => 'C', 'value' => 'on'],
+                'no_text'    => ['type' => 'acceptance', 'title' => 'D', 'value' => 'on'],
+                'no_setting' => ['type' => 'acceptance', 'title' => 'E', 'value' => 'on'],
+            ]
+        ),
+        new FWI_Fake_Ajax_Handler()
+    );
+
+    $fields = fwi_post_payload()['fields'];
+
+    fwi_assert_same(['id' => 'unticked', 'label' => 'A', 'value' => '', 'acceptance_text' => 'I agree'], $fields[0], 'unticked box still reports the wording');
+    foreach (array_slice($fields, 1) as $entry) {
+        fwi_assert(!array_key_exists('acceptance_text', $entry), $entry['id'] . ': key left out');
+    }
+    fwi_assert_same(['on', 'on', 'on', 'on'], array_column(array_slice($fields, 1), 'value'), 'values unchanged');
+});
+
+fwi_test('classic: missing or malformed form_fields settings never break a submission', function (): void {
+    foreach (['absent' => null, 'string' => 'garbage', 'odd items' => ['junk', ['field_type' => 'acceptance', 'acceptance_text' => 'No id'], ['custom_id' => ['x'], 'acceptance_text' => 'Bad id']]] as $case => $formFields) {
+        fwi_reset();
+        fwi_configure();
+        fwi_queue_post(200);
+
+        $settings = ['form_name' => 'Contact Form'];
+        if ($formFields !== null) {
+            $settings['form_fields'] = $formFields;
+        }
+
+        $handler = new FWI_Fake_Ajax_Handler();
+        fwi_classic_bridge()->handleElementorSubmission(
+            new FWI_Fake_Record($settings, ['consent' => ['type' => 'acceptance', 'title' => 'Consent', 'value' => 'on']]),
+            $handler
+        );
+
+        fwi_assert_same(1, count(fwi_post_calls()), $case . ': webhook still posted');
+        fwi_assert_same(
+            [['id' => 'consent', 'label' => 'Consent', 'value' => 'on']],
+            fwi_post_payload()['fields'],
+            $case . ': no acceptance_text, everything else intact'
+        );
+        fwi_assert_same([], $handler->errors, $case . ': no visitor-facing error');
+    }
+});
+
 fwi_test('classic: excluded form sends nothing and shows no error', function (): void {
     fwi_configure([SettingsManager::OPTION_EXCLUDED_FORMS => ['Contact Form']]);
 

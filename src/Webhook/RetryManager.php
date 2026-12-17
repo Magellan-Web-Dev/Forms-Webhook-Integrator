@@ -207,8 +207,10 @@ final class RetryManager
             'timeout' => (int) apply_filters('fwi_webhook_timeout', 10),
         ]);
 
-        // The logger re-applies sensitive-field redaction, so decoding the
-        // stored (unredacted) body here does not leak into the log table.
+        // The logger re-applies sensitive-field redaction (to submission_data
+        // and, when present, the fields array), so decoding the stored
+        // (unredacted) body here does not leak into the log table. Bodies
+        // queued before the fields array existed replay and log as before.
         $decodedBody = json_decode((string) $row['body'], true);
         $requestData = is_array($decodedBody) ? $decodedBody : [];
 

@@ -57,8 +57,11 @@ final class ElementorFormsBridge
     /**
      * Parses an Elementor form record and forwards it to the webhook handler.
      *
-     * Extracts the form name and builds a flat associative array of field IDs
-     * to raw values. Returns early without calling handleFormSubmission() if the
+     * Extracts the form name and builds an associative array keyed by field ID,
+     * each entry a structured field carrying the field ID, its label (the
+     * record's "title", or an empty string when unavailable), and the raw
+     * value. Acceptance fields also carry their "Acceptance Text" setting as
+     * acceptance_text when the form defines one. Returns early without calling handleFormSubmission() if the
      * form name is empty or if the form appears on the excluded-forms list.
      * Failed deliveries are queued when retry mode is enabled. Otherwise, on
      * failure, a supplied Elementor Ajax handler with add_error_message() is
@@ -85,11 +88,29 @@ final class ElementorFormsBridge
             return;
         }
 
-        $rawFields = $record->get('fields');
-        $fields     = [];
+        $rawFields       = $record->get('fields');
+        $acceptanceTexts = self::extractAcceptanceTexts($record->get_form_settings('form_fields'));
+        $fields          = [];
 
+        // Each field is passed as a structured entry so its editor label reaches
+        // the payload's fields array. The field ID stays the submission_data key
+        // and the raw value is sanitised by the handler exactly as before.
         foreach ($rawFields as $id => $field) {
-            $fields[$id] = $field['value'];
+            $title = $field['title'] ?? null;
+
+            $entry = [
+                'id'    => (string) $id,
+                'label' => is_scalar($title) ? (string) $title : '',
+                'value' => $field['value'],
+            ];
+
+            // Acceptance fields also carry the consent wording shown beside the
+            // checkbox. The handler drops it from the payload when it is blank.
+            if (($field['type'] ?? null) === 'acceptance' && isset($acceptanceTexts[(string) $id])) {
+                $entry['acceptance_text'] = $acceptanceTexts[(string) $id];
+            }
+
+            $fields[$id] = $entry;
         }
 
         $override   = $this->settings->getFormOverride($formName);
@@ -132,6 +153,41 @@ final class ElementorFormsBridge
                 $handler->is_success = false;
             }
         }
+    }
+
+    /**
+     * Maps field IDs to their "Acceptance Text" editor setting.
+     *
+     * Elementor's record fields do not carry this text, so it is read from the
+     * form's form_fields repeater, matched by custom_id. The caller uses it only
+     * for fields whose record type is 'acceptance'.
+     *
+     * @param mixed $formFields The record's form_fields setting.
+     *
+     * @return array<string, string> Raw acceptance text keyed by field ID.
+     */
+    private static function extractAcceptanceTexts(mixed $formFields): array
+    {
+        if (!is_array($formFields)) {
+            return [];
+        }
+
+        $texts = [];
+
+        foreach ($formFields as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+
+            $id   = $item['custom_id'] ?? null;
+            $text = $item['acceptance_text'] ?? null;
+
+            if (is_scalar($id) && is_string($text)) {
+                $texts[(string) $id] = $text;
+            }
+        }
+
+        return $texts;
     }
 
     /**
