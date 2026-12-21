@@ -15,8 +15,9 @@ use FormsWebhookIntegrator\Forms\ElementorFormsHelper;
  *  - Processing the settings form POST early (via admin_init / processSave) so
  *    that a post-redirect-get pattern can be applied cleanly.
  *  - Rendering the full settings page HTML, including the webhook toggle,
- *    excluded-forms list, webhook URL, URL query-parameter builder, client
- *    fields, and the outside-US blocking select.
+ *    excluded-forms list, webhook URLs with their optional signing secrets,
+ *    the shared signing secret, URL query-parameter builder, client fields,
+ *    and the outside-US blocking select.
  */
 final class SettingsPage
 {
@@ -94,10 +95,12 @@ final class SettingsPage
         $isActive      = $this->settingsManager->isActive();
         $webhooks      = $this->settingsManager->getWebhooks();
         $formOverrides = $this->settingsManager->getFormOverrides();
+        $sharedSecret  = $this->settingsManager->getSigningSecret();
+        $secretMaxLen  = SettingsManager::SIGNING_SECRET_MAX_LENGTH;
 
         // Ensure at least one (potentially empty) block is rendered.
         if (empty($webhooks)) {
-            $webhooks = [['url' => '', 'label' => '']];
+            $webhooks = [['url' => '', 'label' => '', 'secret' => '']];
         }
 
         ?>
@@ -138,13 +141,20 @@ final class SettingsPage
 
                     <!-- ── Webhook Endpoints ──────────────────────────────── -->
                     <div id="fwi-webhooks-container">
-                        <p class="description" style="margin-bottom:14px;">
-                            Form submissions are sent to every endpoint listed below. Add a label so each webhook's logs are easy to identify in analytics.
+                        <p class="description" style="margin-bottom:8px;">
+                            Form submissions are sent to every endpoint listed below. Add a label so each webhook's logs are easy to identify in the Delivery Log.
+                            Each webhook can have its own signing secret; webhooks without one use the shared <em>Signing secret (HMAC)</em> below.
+                        </p>
+                        <p class="description" id="fwi-test-webhook-note" style="margin-bottom:14px;">
+                            <strong>Test Webhook</strong> uses what is currently on this page, including unsaved edits: the URL in its block, and that block's signing secret (or, when it is empty, the shared signing secret field).
+                            This lets you check a new URL or secret before saving. Custom headers come from saved settings.
+                            Form submissions and background retries always use saved settings.
                         </p>
 
                         <?php foreach ($webhooks as $idx => $webhook):
                             $wUrl       = (string) ($webhook['url']   ?? '');
                             $wLabel     = (string) ($webhook['label'] ?? '');
+                            $wSecret    = $this->settingsManager->getWebhookSigningSecret($webhook);
                             $testResult = $this->settingsManager->getWebhookTestResult($idx);
                             $isFirst    = $idx === 0;
                         ?>
@@ -187,9 +197,24 @@ final class SettingsPage
                                     class="regular-text fwi-webhook-label-input"
                                     name="fwi_webhooks[<?php echo $idx; ?>][label]"
                                     value="<?php echo esc_attr($wLabel); ?>"
-                                    placeholder="Label (optional — shown in analytics)"
+                                    placeholder="Label (optional — shown in the Delivery Log)"
                                     aria-label="Webhook <?php echo ($idx + 1); ?> label"
                                 >
+                            </div>
+
+                            <div class="fwi-webhook-secret-row" style="margin-top:8px;">
+                                <input
+                                    type="text"
+                                    class="regular-text code fwi-webhook-secret-input"
+                                    name="fwi_webhooks[<?php echo $idx; ?>][secret]"
+                                    value="<?php echo esc_attr($wSecret); ?>"
+                                    placeholder="Signing secret (optional — overrides the shared secret)"
+                                    autocomplete="off"
+                                    spellcheck="false"
+                                    maxlength="<?php echo (int) $secretMaxLen; ?>"
+                                    aria-label="Webhook <?php echo ($idx + 1); ?> signing secret"
+                                >
+                                <p class="description fwi-signing-status" aria-live="polite"><?php echo esc_html(self::signingStatusText($wSecret, $sharedSecret)); ?></p>
                             </div>
                         </div>
                         <?php endforeach; ?>
@@ -229,9 +254,39 @@ final class SettingsPage
                                         <strong>Show error to visitor</strong> — the form displays an error message when a webhook delivery fails.
                                     </label>
                                     <p class="description" style="margin-top:8px;">
-                                        Applies to Elementor form submissions only. Every attempt is recorded in Analytics. Submissions blocked by the outside-US setting always show an error and are never retried.
+                                        Applies to Elementor form submissions only. Every attempt is recorded in the Delivery Log. Submissions blocked by the outside-US setting always show an error and are never retried.
                                     </p>
                                 </fieldset>
+                            </td>
+                        </tr>
+
+                        <!-- Shared Signing Secret -->
+                        <tr>
+                            <th scope="row">
+                                <label for="fwi_signing_secret">Signing secret (HMAC) <span class="description">(optional)</span></label>
+                            </th>
+                            <td>
+                                <input
+                                    type="text"
+                                    id="fwi_signing_secret"
+                                    name="fwi_signing_secret"
+                                    value="<?php echo esc_attr($sharedSecret); ?>"
+                                    class="regular-text code"
+                                    autocomplete="off"
+                                    spellcheck="false"
+                                    maxlength="<?php echo (int) $secretMaxLen; ?>"
+                                >
+                                <p class="description">
+                                    When a secret applies, every webhook request — form submissions, <em>Test Webhook</em> requests, and background retries — includes an
+                                    <code>X-FWI-Signature</code> header: <code>sha256=&lt;hex&gt;</code>, the HMAC-SHA256 of the exact JSON request body, keyed with the secret.
+                                    A webhook's own signing secret (in its block above) takes precedence; this shared secret signs requests to every webhook without one.
+                                    Leave both empty to send unsigned requests (the default).
+                                </p>
+                                <p class="description">
+                                    While a request is signed, the generated header replaces any custom header named <code>X-FWI-Signature</code> (in any letter case).
+                                    After a secret is changed or cleared and saved, pending background retries are re-signed with the new value — or sent unsigned — from their next attempt.
+                                    Share secrets with endpoint operators over a secure channel.
+                                </p>
                             </td>
                         </tr>
 
@@ -240,7 +295,7 @@ final class SettingsPage
                             <th scope="row">Global Headers</th>
                             <td>
                                 <p class="description" style="margin-bottom:10px;">
-                                    Custom HTTP headers sent with every webhook request.
+                                    Custom HTTP headers sent with every webhook request. While signing applies, an <code>X-FWI-Signature</code> header here is replaced by the generated signature.
                                 </p>
                                 <div class="fwi-row-add">
                                     <input
@@ -624,5 +679,25 @@ final class SettingsPage
             </form>
         </div>
         <?php
+    }
+
+    /**
+     * Describes which secret signs requests to a webhook, for the status line
+     * under its signing-secret field. Mirrors the precedence used at send
+     * time and the live text admin.js shows as the fields are edited. Never
+     * includes the secret itself.
+     *
+     * @param string $endpointSecret The webhook's own saved secret, or ''.
+     * @param string $sharedSecret   The saved shared secret, or ''.
+     *
+     * @return string
+     */
+    private static function signingStatusText(string $endpointSecret, string $sharedSecret): string
+    {
+        return match (SettingsManager::resolveSigningSecret($endpointSecret, $sharedSecret)['source']) {
+            SettingsManager::SIGNING_SOURCE_ENDPOINT => 'Requests to this webhook are signed with its own secret.',
+            SettingsManager::SIGNING_SOURCE_SHARED   => 'Requests to this webhook are signed with the shared signing secret.',
+            default                                  => 'Requests to this webhook are unsigned (no signing secret is set).',
+        };
     }
 }

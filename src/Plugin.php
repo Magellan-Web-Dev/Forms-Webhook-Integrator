@@ -78,7 +78,8 @@ final class Plugin
     private readonly RetryManager $retryManager;
 
     /**
-     * Registers and handles the read-only analytics REST API endpoint.
+     * Registers and handles the read-only Delivery Log REST API endpoint
+     * (route fwi/v1/analytics, kept for compatibility).
      *
      * @var AnalyticsApiHandler
      */
@@ -95,7 +96,7 @@ final class Plugin
         $this->settingsManager      = new SettingsManager();
         $this->adminMenu            = new AdminMenu($this->settingsManager);
         $this->webhookHandler       = new WebhookHandler($this->settingsManager);
-        $this->retryManager         = new RetryManager();
+        $this->retryManager         = new RetryManager($this->settingsManager);
         $this->elementorFormsBridge = new ElementorFormsBridge($this->settingsManager, $this->webhookHandler, $this->retryManager);
         $this->analyticsApiHandler  = new AnalyticsApiHandler($this->settingsManager, new WebhookLogger());
 

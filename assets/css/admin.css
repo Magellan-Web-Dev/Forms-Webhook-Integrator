@@ -250,7 +250,7 @@
     padding: 16px 20px;
 }
 
-/* ── Analytics: Log Entries ──────────────────────────────────────────────────── */
+/* ── Delivery Log: Log Entries ───────────────────────────────────────────────── */
 
 .fwi-retention-notice {
     margin-bottom: 16px !important;
@@ -403,7 +403,7 @@
     word-break: break-word;
 }
 
-/* ── Analytics: Accordion Controls (filter + per-page) ───────────────────────── */
+/* ── Delivery Log: Accordion Controls (filter + per-page) ────────────────────── */
 
 .fwi-acc-controls {
     display: flex;
@@ -488,7 +488,7 @@
     white-space: nowrap;
 }
 
-/* ── Analytics: Pagination ───────────────────────────────────────────────────── */
+/* ── Delivery Log: Pagination ────────────────────────────────────────────────── */
 
 .fwi-pagination {
     display: flex;
@@ -827,7 +827,11 @@ input[type="checkbox"] {
     margin-top: 4px;
 }
 
-/* ── Analytics: Webhook label badge ──────────────────────────────────────────── */
+.fwi-webhook-secret-row .fwi-signing-status {
+    margin: 4px 0 0;
+}
+
+/* ── Delivery Log: Webhook label badge ───────────────────────────────────────── */
 
 .fwi-log-webhook-label {
     display: inline-block;

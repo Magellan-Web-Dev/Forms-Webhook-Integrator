@@ -96,7 +96,7 @@ final class WebhookLogger
     /**
      * Returns the distinct non-empty webhook labels present in the log table.
      *
-     * Used to populate the webhook filter dropdown on the analytics page.
+     * Used to populate the webhook filter dropdown on the Delivery Log page.
      *
      * @return list<string>
      */
@@ -116,8 +116,8 @@ final class WebhookLogger
     /**
      * Retrieves all log entries from the custom table, ordered newest-first.
      *
-     * Used by CSV/JSON export where the full dataset is needed. For the analytics
-     * page UI use getLogsPaginated() instead.
+     * Used by CSV/JSON export where the full dataset is needed. For the Delivery
+     * Log page UI use getLogsPaginated() instead.
      *
      * @return array<int, array<string, mixed>>
      */
@@ -210,7 +210,7 @@ final class WebhookLogger
 
     /**
      * Returns the distinct calendar years and months that have log entries,
-     * for populating the analytics page filter dropdowns.
+     * for populating the Delivery Log page filter dropdowns.
      *
      * @param bool   $errorsOnly   When true, only considers error rows.
      * @param string $webhookLabel When non-empty, only considers rows with this label.

@@ -16,7 +16,7 @@ final class AboutPage
             <div class="fwi-about-intro fwi-card">
                 <p>
                     <strong>Forms Webhook Integrator</strong> forwards form submissions — from Elementor Pro classic forms, Elementor Pro Atomic forms, or any WordPress code — to one or more configurable webhook endpoints as a structured JSON payload.
-                    It includes an admin settings UI, automatic background retries for failed deliveries, per-request analytics logging with per-endpoint filtering, a read-only REST API, and automatic updates from GitHub releases.
+                    It includes an admin settings UI, optional HMAC request signing, automatic background retries for failed deliveries, a per-request Delivery Log with per-endpoint filtering, a read-only REST API, and automatic updates from GitHub releases.
                 </p>
                 <ul class="fwi-about-requirements">
                     <li><span class="fwi-about-label">PHP</span> 8.1+</li>
@@ -47,7 +47,7 @@ final class AboutPage
                 </table>
                 <p style="margin-top:16px;">
                     Once connected, Atomic submissions run through exactly the same pipeline as classic ones: the same webhook endpoints, the same JSON payload,
-                    the same Analytics logging, the same <em>Excluded Forms</em> list, the same per-form Form ID / URL query parameter / request header / page-parameter
+                    the same Delivery Log entries, the same request signing, the same <em>Excluded Forms</em> list, the same per-form Form ID / URL query parameter / request header / page-parameter
                     overrides, and the same <em>Webhook Failure Mode</em> retry policy. Atomic forms appear in the <em>Excluded Forms</em> dropdown and the
                     <em>Specific Form URL Query And Headers</em> section under their configured <em>Form name</em>.
                 </p>
@@ -71,7 +71,7 @@ final class AboutPage
                 <div class="fwi-about-note">
                     <strong>Visitor-facing errors on Atomic forms.</strong> With <em>Show error to visitor</em> this action returns a failed result to Elementor, which records it in the action results and in the
                     Submissions action log. Note that Elementor Pro 4.2.3 only switches an Atomic form into its error state for actions that fail through its own internal failure path, so a returned failure —
-                    from this action or from Elementor's own native Webhook action — does not by itself show the visitor an error. The failure is always recorded in Analytics.
+                    from this action or from Elementor's own native Webhook action — does not by itself show the visitor an error. The failure is always recorded in the Delivery Log.
                     <em>Retry in background</em> (the default) is unaffected: failed deliveries are queued and replayed exactly as they are for classic forms.
                 </div>
             </div>
@@ -84,11 +84,13 @@ final class AboutPage
                     <thead><tr><th>Setting</th><th>Description</th></tr></thead>
                     <tbody>
                         <tr><td>Webhook Status</td><td>Global enable / disable toggle. Hidden until at least one webhook URL is saved. Setting to <em>Inactive</em> stops all POSTs without removing configuration.</td></tr>
-                        <tr><td>Webhook Endpoints</td><td>One or more webhook URLs the plugin POSTs JSON to on every form submission. Each block has its own URL field, optional label, and <em>Test Webhook</em> button. Use <strong>+ Add Additional URL</strong> to add a second or subsequent endpoint; each additional block has a <strong>Remove</strong> button. When multiple endpoints are configured, the submission is sent to <em>all</em> of them in sequence.</td></tr>
-                        <tr><td>Webhook Label</td><td>An optional human-readable name for each endpoint (e.g. <em>CRM</em>, <em>Slack</em>). Labels appear as coloured badges on Analytics log entries and power the per-webhook filter dropdown on the Analytics page.</td></tr>
-                        <tr><td>Test Webhook</td><td>Each webhook block has its own <em>Test Webhook</em> button. It sends a lightweight test payload (<code>{"msg":"Webhook submission test"}</code>) to the URL currently typed in that block and shows the HTTP response code inline. The result is persisted and shown on subsequent page loads for that specific endpoint.</td></tr>
-                        <tr><td>Webhook Failure Mode</td><td>What happens when a webhook delivery fails for an <em>Elementor form</em> submission — classic or Atomic. <strong>Retry in background</strong> (default): the visitor still sees a successful submission and each failed delivery is retried automatically up to 5 more times on a backoff schedule spanning about 24 hours (5 minutes, 30 minutes, 2 hours, 6 hours, then 16 hours after the previous attempt) — only the endpoints that failed are retried, replaying the exact original request, and every attempt is logged in Analytics with a <code>(retry 2/6)</code> label suffix. After the sixth failed attempt the delivery is abandoned (all attempts remain in the log). <strong>Show error to visitor</strong>: the form displays an error message immediately. Submissions blocked by the outside-US setting always show an error and are never retried. Does not apply to the action hook or <code>fwi_submit_form()</code>. Retries run on WP-Cron, so on a low-traffic site each delay is a floor rather than an exact time; deactivating the plugin discards pending retries.</td></tr>
-                        <tr><td>Global Headers</td><td>Key/value HTTP headers included on every request to every endpoint, merged after <code>Content-Type: application/json</code>.</td></tr>
+                        <tr><td>Webhook Endpoints</td><td>One or more webhook URLs the plugin POSTs JSON to on every form submission. Each block has its own URL field, optional label, optional signing secret, and <em>Test Webhook</em> button. Use <strong>+ Add Additional URL</strong> to add a second or subsequent endpoint; each additional block has a <strong>Remove</strong> button. When multiple endpoints are configured, the submission is sent to <em>all</em> of them in sequence.</td></tr>
+                        <tr><td>Webhook Label</td><td>An optional human-readable name for each endpoint (e.g. <em>CRM</em>, <em>Slack</em>). Labels appear as coloured badges on Delivery Log entries and power the per-webhook filter dropdown on the Delivery Log page.</td></tr>
+                        <tr><td>Webhook Signing Secret</td><td>Optional, per endpoint (since 3.1.0). When set, requests to that endpoint are signed with it instead of the shared <em>Signing secret (HMAC)</em>, so one receiver never holds the key that signs requests for the others. A status line under the field shows which secret currently applies to that block. See <em>Request Signing (HMAC)</em> below.</td></tr>
+                        <tr><td>Signing secret (HMAC)</td><td>Optional shared secret (since 3.1.0) used for every endpoint without its own secret. When any secret applies, each request carries an <code>X-FWI-Signature</code> header. Leave it — and every endpoint secret — empty to keep sending unsigned requests, which is the default and how existing installations behave after upgrading.</td></tr>
+                        <tr><td>Test Webhook</td><td>Each webhook block has its own <em>Test Webhook</em> button. It sends a lightweight test payload (<code>{"msg":"Webhook submission test"}</code>) to the URL currently typed in that block and shows the HTTP response code inline. It uses what is currently on the page, <strong>including unsaved edits</strong>: the block's URL and signing secret, or — when the block's secret is empty — the shared signing secret field, so a new URL or secret can be checked before saving. Custom headers come from saved settings. A signed test's result names which secret signed it (never the secret itself). The result is persisted and shown on subsequent page loads for that specific endpoint. Form submissions and retries always use saved settings.</td></tr>
+                        <tr><td>Webhook Failure Mode</td><td>What happens when a webhook delivery fails for an <em>Elementor form</em> submission — classic or Atomic. <strong>Retry in background</strong> (default): the visitor still sees a successful submission and each failed delivery is retried automatically up to 5 more times on a backoff schedule spanning about 24 hours (5 minutes, 30 minutes, 2 hours, 6 hours, then 16 hours after the previous attempt) — only the endpoints that failed are retried, replaying the original URL, headers, and body (only the <code>X-FWI-Signature</code> header is recomputed — see <em>Request Signing</em>), and every attempt is logged in the Delivery Log with a <code>(retry 2/6)</code> label suffix. After the sixth failed attempt the delivery is abandoned (all attempts remain in the log). <strong>Show error to visitor</strong>: the form displays an error message immediately. Submissions blocked by the outside-US setting always show an error and are never retried. Does not apply to the action hook or <code>fwi_submit_form()</code>. Retries run on WP-Cron, so on a low-traffic site each delay is a floor rather than an exact time; deactivating the plugin discards pending retries.</td></tr>
+                        <tr><td>Global Headers</td><td>Key/value HTTP headers included on every request to every endpoint, merged after <code>Content-Type: application/json</code>. While signing applies, a header named <code>X-FWI-Signature</code> (any letter case) is replaced by the generated signature; when signing is off it is sent as configured.</td></tr>
                         <tr><td>Global URL Query Parameters</td><td>Key/value pairs appended as a query string to the webhook URL on every request. Also sent in the payload's <code>custom_parameters</code> block.</td></tr>
                         <tr><td>Include Page URL Parameters</td><td>When enabled, any query parameters in the URL of the page where the form was submitted (e.g. <code>?utm_source=google</code>) are automatically appended to the webhook URL for every form submission. Can also be toggled per-form in the <em>Specific Form</em> section. Page params are merged after global params but before per-form params, so per-form values take the highest precedence.</td></tr>
                         <tr><td>Client First / Last Name</td><td>Embedded in the <code>website_info.client</code> block of every payload.</td></tr>
@@ -96,7 +98,7 @@ final class AboutPage
                         <tr><td>Website ID</td><td>Optional identifier sent as <code>website_info.id</code> in every payload.</td></tr>
                         <tr><td>Block Outside US</td><td>Rejects submissions whose sender IP resolves to a non-US country before the webhook fires. Defaults to <em>Yes</em>.</td></tr>
                         <tr><td>Excluded Forms</td><td>Elementor form names that should never trigger the webhook. Both classic form widgets and Atomic form elements are discovered and listed. Per-form settings are preserved even while a form is excluded. An excluded Atomic form sends nothing and still reports success to Elementor, so the visitor's submission is not failed.</td></tr>
-                        <tr><td>Per-Form Overrides</td><td>Per-form settings — available to classic and Atomic forms alike — that are merged on top of the global values for that form only: an optional <em>Form ID</em> (sent as <code>form_id</code> in the payload), an <em>Include Page URL Parameters</em> checkbox, additional URL query parameters (also sent in the payload's <code>custom_parameters</code> block, where they override any global parameter of the same name), and additional request headers.</td></tr>
+                        <tr><td>Per-Form Overrides</td><td>Per-form settings — available to classic and Atomic forms alike — that are merged on top of the global values for that form only: an optional <em>Form ID</em> (sent as <code>form_id</code> in the payload), an <em>Include Page URL Parameters</em> checkbox, additional URL query parameters (also sent in the payload's <code>custom_parameters</code> block, where they override any global parameter of the same name), and additional request headers (which, like global headers, cannot override the generated <code>X-FWI-Signature</code>).</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -104,7 +106,7 @@ final class AboutPage
             <!-- Webhook Payload -->
             <div class="fwi-card">
                 <h2 class="fwi-card-title">Webhook Payload</h2>
-                <p>Every POST uses <code>Content-Type: application/json</code>. The body shape is:</p>
+                <p>Every POST uses <code>Content-Type: application/json</code>, plus an <code>X-FWI-Signature</code> header when a signing secret applies (see <em>Request Signing</em>). The body shape is:</p>
                 <pre class="fwi-about-code">{
   "website_info": {
     "name": "My Site",
@@ -147,7 +149,11 @@ final class AboutPage
     "timezone": "America/Chicago",
     "ip": "203.0.113.5"
   },
-  "timestamp": { "date": "2025-04-15", "time": "14:32:00" }
+  "timestamp": {
+    "date": "2026-12-21",
+    "time": "14:32:00",
+    "datetime": "2026-12-21T14:32:00Z"
+  }
 }</pre>
                 <p>
                     <code>submission_data</code> keys are the form field IDs for classic Elementor forms and other integrations, and the field labels (falling back to field IDs) for Atomic forms; values are sanitised strings, or arrays of sanitised strings for multi-value fields.
@@ -162,6 +168,15 @@ final class AboutPage
                     <code>client_location_data</code> is populated via a live lookup to <strong>ipapi.co</strong>.
                     If the IP cannot be resolved the block contains an <code>"error"</code> key instead.
                     HTTP <code>200</code>, <code>201</code>, <code>202</code>, and <code>204</code> are treated as success.
+                </p>
+
+                <h3 class="fwi-about-subheading">The <code>timestamp</code> block</h3>
+                <p>
+                    All three values describe the same instant — when the submission was processed — and are always in <strong>UTC</strong>.
+                    <code>date</code> (<code>YYYY-MM-DD</code>) and <code>time</code> (<code>HH:MM:SS</code>) are unchanged from earlier versions.
+                    <code>datetime</code> (since 3.1.0) is the same instant in ISO 8601 form, <code>YYYY-MM-DDTHH:MM:SSZ</code>, so it always equals <code>date + "T" + time + "Z"</code>.
+                    Receivers that ignore unknown keys need no changes; a receiver that validates <code>timestamp</code> against an exact schema must allow the new key.
+                    A background retry re-sends the original body, so it carries the original submission time, and a retry queued before 3.1.0 has no <code>datetime</code>.
                 </p>
 
                 <h3 class="fwi-about-subheading">The <code>fields</code> array</h3>
@@ -193,6 +208,68 @@ final class AboutPage
                     <strong>Compatibility:</strong> <code>submission_data</code> is unchanged: same keys, same value types, same array handling. Existing mappings keep working, and receivers that ignore unknown keys need no changes.
                     A receiver that validates the body against an exact JSON schema (for example <code>additionalProperties: false</code>) must be updated to allow the new top-level <code>fields</code> property.
                     Payloads are also larger, because each submitted value now appears twice.
+                </div>
+            </div>
+
+            <!-- Request Signing -->
+            <div class="fwi-card">
+                <h2 class="fwi-card-title">Request Signing (HMAC)</h2>
+                <p>
+                    Signing is optional and <strong>off by default</strong>: until a secret is saved, requests are sent exactly as before, with no new header.
+                    When a secret applies to an endpoint, every request to it — form submissions (classic, Atomic, the action hook, and <code>fwi_submit_form()</code>),
+                    <em>Test Webhook</em> requests, and background retries — carries:
+                </p>
+                <pre class="fwi-about-code">X-FWI-Signature: sha256=&lt;hex&gt;</pre>
+                <p>
+                    <code>&lt;hex&gt;</code> is the lowercase hexadecimal HMAC-SHA256 of the <strong>exact request body bytes</strong>, keyed with the secret.
+                    The body is encoded once and those same bytes are both signed and sent, so the receiver must verify the raw body before parsing or re-encoding it.
+                </p>
+                <table class="fwi-about-table">
+                    <thead><tr><th>Which secret signs a request</th><th>Result</th></tr></thead>
+                    <tbody>
+                        <tr><td>The endpoint's own <em>signing secret</em> is set</td><td>Signed with the endpoint's secret.</td></tr>
+                        <tr><td>Endpoint secret empty, shared <em>Signing secret (HMAC)</em> set</td><td>Signed with the shared secret.</td></tr>
+                        <tr><td>Both empty (the default)</td><td>Unsigned — no <code>X-FWI-Signature</code> header is added.</td></tr>
+                    </tbody>
+                </table>
+                <h3 class="fwi-about-subheading">Verifying on the receiver (PHP)</h3>
+                <pre class="fwi-about-code">$body      = file_get_contents( 'php://input' );   // raw bytes, before json_decode()
+$expected  = 'sha256=' . hash_hmac( 'sha256', $body, $secret );
+$signature = $_SERVER['HTTP_X_FWI_SIGNATURE'] ?? '';
+
+if ( ! hash_equals( $expected, $signature ) ) {   // constant-time comparison
+    http_response_code( 401 );
+    exit;
+}
+
+$data = json_decode( $body, true );</pre>
+                <ul class="fwi-about-list">
+                    <li><strong>Custom headers cannot interfere.</strong> While a request is signed, any global, per-form, or caller-supplied header named <code>X-FWI-Signature</code> — in any letter case — is dropped and exactly one generated header is sent. When signing is off, custom headers are sent exactly as configured.</li>
+                    <li><strong>Each endpoint is signed separately</strong>, so endpoints with different secrets each receive their own correct signature over the same body.</li>
+                    <li><strong>Secrets stay private.</strong> They are stored in the WordPress options table (<code>FWI_signing_secret</code>, and on each endpoint in <code>FWI_webhooks</code>) and shown only in the settings fields to administrators. They are never sent in payloads, URLs, or headers, and never written to the Delivery Log, exports, REST or AJAX responses, or retry records.</li>
+                    <li><strong>Secrets are stored exactly as typed</strong>, apart from surrounding whitespace and control characters, up to 512 characters, so characters such as <code>%</code> and <code>&lt;</code> are kept.</li>
+                </ul>
+                <h3 class="fwi-about-subheading">Retries, rotation, and removed endpoints</h3>
+                <p>
+                    A background retry re-sends the stored URL and body unchanged. For retries queued by 3.1.0 or later, the <code>X-FWI-Signature</code> header is recomputed on every attempt
+                    from the endpoint's <em>current</em> saved secret. The endpoint is identified by its configured URL (without the query parameters added at send time), with its position used only to tell apart blocks that share a URL.
+                    No secret is stored in the retry record.
+                </p>
+                <table class="fwi-about-table">
+                    <thead><tr><th>Change after a delivery was queued</th><th>Next retry attempt</th></tr></thead>
+                    <tbody>
+                        <tr><td>Nothing</td><td>Same body, same signature.</td></tr>
+                        <tr><td>Secret rotated (endpoint or shared)</td><td>Same body, signed with the new secret. Rotate on the receiver at the same time, or accept both secrets for about 24 hours.</td></tr>
+                        <tr><td>Endpoint secret cleared, shared secret set</td><td>Signed with the shared secret.</td></tr>
+                        <tr><td>All applicable secrets cleared</td><td>Sent unsigned; the earlier generated signature is removed.</td></tr>
+                        <tr><td>Signing turned on</td><td>Signed with the new secret.</td></tr>
+                        <tr><td>Other endpoints added, removed, or re-ordered</td><td>The endpoint is still found by its URL and signed with its own current secret.</td></tr>
+                        <tr><td>This endpoint removed, or its URL edited</td><td>Replayed exactly as queued — same URL and headers, including the signature computed when it was queued. Never re-signed with another endpoint's secret and never sent to a different URL.</td></tr>
+                        <tr><td>Retry queued before 3.1.0</td><td>Replayed exactly as queued, unsigned, as in earlier versions.</td></tr>
+                    </tbody>
+                </table>
+                <div class="fwi-about-note">
+                    Removing an endpoint does not cancel retries that are already queued for it; they continue until they succeed or are abandoned after the sixth attempt. Deactivating the plugin discards all pending retries.
                 </div>
             </div>
 
@@ -357,7 +434,7 @@ $result = fwi_submit_form( $form, [
                         <tr><td><code>status</code></td><td><code>int</code></td><td>HTTP status code returned by the webhook endpoint. <code>0</code> when no HTTP response was received (early exits, transport-level errors).</td></tr>
                         <tr><td><code>msg</code></td><td><code>string</code></td><td>User-facing error description when <code>ok</code> is <code>false</code>; empty string on success.</td></tr>
                         <tr><td><code>data</code></td><td><code>mixed</code></td><td>The webhook's response body when an HTTP response was received — JSON-decoded if valid JSON, raw string otherwise. <code>null</code> for early exits and transport-level errors. Not intended for public display.</td></tr>
-                        <tr><td><code>failedDeliveries</code></td><td><code>array</code></td><td>One entry per endpoint whose dispatch failed, each with <code>url</code>, <code>headers</code>, <code>body</code>, and <code>label</code> keys describing the exact request that was sent. Always empty for early exits where nothing was dispatched. Callers may use it to implement their own retry logic.</td></tr>
+                        <tr><td><code>failedDeliveries</code></td><td><code>array</code></td><td>One entry per endpoint whose dispatch failed, each with <code>url</code>, <code>headers</code>, <code>body</code>, and <code>label</code> keys describing the exact request that was sent (<code>headers</code> include that endpoint's <code>X-FWI-Signature</code> when signed). Since 3.1.0 each entry also has <code>endpoint_url</code> (the configured base URL, without appended query parameters), <code>endpoint_index</code> (its position in the settings), and <code>signed</code> (bool). Signing secrets are never included. Always empty for early exits where nothing was dispatched. Callers may use it to implement their own retry logic.</td></tr>
                     </tbody>
                 </table>
                 <div class="fwi-about-note">
@@ -368,13 +445,13 @@ $result = fwi_submit_form( $form, [
                 </div>
             </div>
 
-            <!-- Analytics -->
+            <!-- Delivery Log -->
             <div class="fwi-card">
-                <h2 class="fwi-card-title">Analytics</h2>
-                <p><strong>Webhook Integrator → Analytics</strong> logs every webhook request the plugin has made.</p>
+                <h2 class="fwi-card-title">Delivery Log</h2>
+                <p><strong>Webhook Integrator → Delivery Log</strong> logs every webhook request the plugin has made. (This page was named <em>Analytics</em> before 3.1.0; its address, <code>admin.php?page=FWI-analytics</code>, is unchanged, so existing bookmarks keep working.)</p>
                 <ul class="fwi-about-list">
                     <li>Accordion sections for <em>Total Requests</em> and <em>Total Errors</em>, each sorted newest-first.</li>
-                    <li>Each entry shows the timestamp, form name, HTTP response code, full webhook URL, request payload, and raw response body.</li>
+                    <li>Each entry shows the timestamp, form name, HTTP response code, full webhook URL, request payload, and raw response body. Request headers — including <code>X-FWI-Signature</code> — are not logged, and signing secrets never appear in the log, exports, or API responses.</li>
                     <li>When multiple webhook endpoints are configured, each endpoint generates its <strong>own separate log entry</strong> per form submission. Entries for labelled endpoints display a coloured badge showing the webhook label.</li>
                     <li>Background retry attempts (see the <em>Webhook Failure Mode</em> setting) appear as their own entries, labelled with the attempt number appended to the webhook label — e.g. <em>CRM (retry 2/6)</em> — so a failed delivery and its retries can be traced together by label and timestamp.</li>
                     <li><strong>Redaction:</strong> a field counts as sensitive when its <code>submission_data</code> key, its <code>fields[].id</code>, or its <code>fields[].label</code> contains <code>password</code>, <code>pass</code>, <code>pwd</code>, <code>secret</code>, <code>token</code>, <code>api_key</code>, <code>ssn</code>, <code>social_security</code>, <code>credit_card</code>, <code>cc_number</code>, <code>cvv</code>, or <code>card_number</code> (case-insensitive). Its value is shown as <code>[REDACTED]</code> in <em>both</em> <code>submission_data</code> and <code>fields</code>, so it cannot leak through either one. Because labels count too, a field labelled "Password" is redacted even when its ID is generic, and so is any field whose label merely contains a pattern (e.g. "Passport"). <code>acceptance_text</code> is the form's own wording rather than something the visitor typed, so it is logged unredacted. Only the logged copy is altered; the webhook always receives the real values. Retry attempts are logged with the same redaction.</li>
@@ -387,10 +464,10 @@ $result = fwi_submit_form( $form, [
 
             <!-- REST API -->
             <div class="fwi-card">
-                <h2 class="fwi-card-title">Analytics REST API</h2>
+                <h2 class="fwi-card-title">Delivery Log REST API</h2>
                 <p>A read-only REST endpoint returns the same data as <em>Export JSON</em>.</p>
-                <p><strong>Route:</strong> <code>GET /wp-json/fwi/v1/analytics</code></p>
-                <p>Enable the API and retrieve your key from the <strong>Analytics API</strong> card on the Analytics page. Pass the key in every request:</p>
+                <p><strong>Route:</strong> <code>GET /wp-json/fwi/v1/analytics</code> — unchanged by the 3.1.0 rename, as are authentication, error codes and messages, and the response structure, so existing API clients keep working.</p>
+                <p>Enable the API and retrieve your key from the <strong>Delivery Log API</strong> card on the Delivery Log page. Pass the key in every request:</p>
                 <pre class="fwi-about-code">Authorization: &lt;your-api-key&gt;</pre>
                 <table class="fwi-about-table">
                     <thead><tr><th>Query Parameter</th><th>Default</th><th>Max</th><th>Description</th></tr></thead>

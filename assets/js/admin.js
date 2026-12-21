@@ -289,6 +289,23 @@
             wireTestButton(btn);
         });
 
+        // Keep each block's signing status line in step with its own secret
+        // and with the shared secret field (which every block may fall back to).
+        container.querySelectorAll('.fwi-webhook-secret-input').forEach(function (inp) {
+            inp.addEventListener('input', function () {
+                updateSigningStatus(inp.closest('.fwi-webhook-block'));
+            });
+        });
+
+        var sharedSecret = getSharedSecretInput();
+        if (sharedSecret) {
+            sharedSecret.addEventListener('input', function () {
+                updateAllSigningStatuses(container);
+            });
+        }
+
+        updateAllSigningStatuses(container);
+
         // "Add Additional URL" button.
         var addBtn = document.getElementById('fwi-add-webhook');
         if (addBtn) {
@@ -331,8 +348,17 @@
             '<div style="margin-top:8px;">' +
                 '<input type="text" class="regular-text fwi-webhook-label-input"' +
                     ' name="fwi_webhooks[' + index + '][label]"' +
-                    ' placeholder="Label (optional — shown in analytics)"' +
+                    ' placeholder="Label (optional — shown in the Delivery Log)"' +
                     ' aria-label="Webhook ' + (index + 1) + ' label">' +
+            '</div>' +
+            '<div class="fwi-webhook-secret-row" style="margin-top:8px;">' +
+                '<input type="text" class="regular-text code fwi-webhook-secret-input"' +
+                    ' name="fwi_webhooks[' + index + '][secret]"' +
+                    ' placeholder="Signing secret (optional — overrides the shared secret)"' +
+                    ' autocomplete="off" spellcheck="false"' +
+                    ' maxlength="' + signingSecretMaxLength() + '"' +
+                    ' aria-label="Webhook ' + (index + 1) + ' signing secret">' +
+                '<p class="description fwi-signing-status" aria-live="polite"></p>' +
             '</div>';
 
         block.querySelector('.fwi-remove-webhook-btn').addEventListener('click', function () {
@@ -347,7 +373,12 @@
             if (cont && cont._fwiUpdateToggle) cont._fwiUpdateToggle();
         });
 
+        block.querySelector('.fwi-webhook-secret-input').addEventListener('input', function () {
+            updateSigningStatus(block);
+        });
+
         wireTestButton(block.querySelector('.fwi-test-webhook-btn'));
+        updateSigningStatus(block);
 
         return block;
     }
@@ -365,17 +396,34 @@
             if (title) title.textContent = 'Webhook ' + (idx + 1);
 
             var urlInput = block.querySelector('.fwi-webhook-url-input');
-            if (urlInput) urlInput.name = 'fwi_webhooks[' + idx + '][url]';
+            if (urlInput) {
+                urlInput.name = 'fwi_webhooks[' + idx + '][url]';
+                urlInput.setAttribute('aria-label', 'Webhook ' + (idx + 1) + ' URL');
+            }
 
             var labelInput = block.querySelector('.fwi-webhook-label-input');
-            if (labelInput) labelInput.name = 'fwi_webhooks[' + idx + '][label]';
+            if (labelInput) {
+                labelInput.name = 'fwi_webhooks[' + idx + '][label]';
+                labelInput.setAttribute('aria-label', 'Webhook ' + (idx + 1) + ' label');
+            }
+
+            // The secret is renamed with its block, so it is saved on the
+            // same row as the URL it belongs to.
+            var secretInput = block.querySelector('.fwi-webhook-secret-input');
+            if (secretInput) {
+                secretInput.name = 'fwi_webhooks[' + idx + '][secret]';
+                secretInput.setAttribute('aria-label', 'Webhook ' + (idx + 1) + ' signing secret');
+            }
 
             var testBtn = block.querySelector('.fwi-test-webhook-btn');
             if (testBtn) testBtn.dataset.webhookIndex = idx;
 
             // First block never has a Remove button shown.
             var removeBtn = block.querySelector('.fwi-remove-webhook-btn');
-            if (removeBtn) removeBtn.style.display = idx === 0 ? 'none' : '';
+            if (removeBtn) {
+                removeBtn.style.display = idx === 0 ? 'none' : '';
+                removeBtn.setAttribute('aria-label', 'Remove webhook ' + (idx + 1));
+            }
         });
     }
 
@@ -390,6 +438,8 @@
         testBtn.addEventListener('click', function () {
             var block        = testBtn.closest('.fwi-webhook-block');
             var urlInput     = block ? block.querySelector('.fwi-webhook-url-input') : null;
+            var secretInput  = block ? block.querySelector('.fwi-webhook-secret-input') : null;
+            var sharedInput  = getSharedSecretInput();
             var resultEl     = block ? block.querySelector('.fwi-webhook-live-result') : null;
             var webhookIndex = parseInt(testBtn.dataset.webhookIndex || '0', 10);
             var url          = urlInput ? urlInput.value.trim() : '';
@@ -408,6 +458,12 @@
             body.append('url',           url);
             body.append('webhook_index', webhookIndex);
 
+            // Sign the test with the secrets currently on the page (saved or
+            // not), read from this block itself so added or re-indexed blocks
+            // always use their own value. The server never echoes them back.
+            if (secretInput) body.append('endpoint_secret', secretInput.value);
+            if (sharedInput) body.append('shared_secret',   sharedInput.value);
+
             fetch((typeof FWI !== 'undefined' && FWI.ajaxUrl) ? FWI.ajaxUrl : ajaxurl, {
                 method: 'POST',
                 body:   body,
@@ -424,6 +480,70 @@
                 showBlockTestResult(resultEl, false, 'Request failed: ' + err.message);
             });
         });
+    }
+
+    // ── Signing status ───────────────────────────────────────────────────────
+
+    var SIGNING_STATUS_TEXT = {
+        endpoint: 'Requests to this webhook are signed with its own secret.',
+        shared:   'Requests to this webhook are signed with the shared signing secret.',
+        none:     'Requests to this webhook are unsigned (no signing secret is set).'
+    };
+
+    var SIGNING_UNSAVED_TEXT = ' Unsaved change: Test Webhook uses it now; form submissions and retries use it only after you save.';
+
+    /**
+     * @returns {HTMLInputElement|null} The shared "Signing secret (HMAC)" field.
+     */
+    function getSharedSecretInput() {
+        return document.getElementById('fwi_signing_secret');
+    }
+
+    /**
+     * @returns {number} Maximum secret length accepted by the server.
+     */
+    function signingSecretMaxLength() {
+        var max = (typeof FWI !== 'undefined' && FWI.signingSecretMaxLength) ? parseInt(FWI.signingSecretMaxLength, 10) : 0;
+        return max > 0 ? max : 512;
+    }
+
+    /**
+     * @param {HTMLInputElement|null} input
+     * @returns {boolean} Whether the field differs from the value it was rendered with.
+     */
+    function isUnsaved(input) {
+        return !!input && input.value !== input.defaultValue;
+    }
+
+    /**
+     * Updates a webhook block's signing status line from the values currently
+     * typed. Mirrors the server's precedence (SettingsManager::resolveSigningSecret):
+     * the block's own secret, else the shared secret, else unsigned. Flags an
+     * unsaved change only when it affects this block. Never displays a secret.
+     *
+     * @param {HTMLElement|null} block
+     */
+    function updateSigningStatus(block) {
+        if (!block) return;
+
+        var status = block.querySelector('.fwi-signing-status');
+        if (!status) return;
+
+        var own       = block.querySelector('.fwi-webhook-secret-input');
+        var shared    = getSharedSecretInput();
+        var ownValue  = own ? own.value.trim() : '';
+        var shareVal  = shared ? shared.value.trim() : '';
+        var source    = ownValue !== '' ? 'endpoint' : (shareVal !== '' ? 'shared' : 'none');
+        var unsaved   = isUnsaved(own) || (ownValue === '' && isUnsaved(shared));
+
+        status.textContent = SIGNING_STATUS_TEXT[source] + (unsaved ? SIGNING_UNSAVED_TEXT : '');
+    }
+
+    /**
+     * @param {HTMLElement} container
+     */
+    function updateAllSigningStatuses(container) {
+        container.querySelectorAll('.fwi-webhook-block').forEach(updateSigningStatus);
     }
 
     /**
@@ -648,10 +768,10 @@
         }
     }
 
-    // ── Analytics Pagination (AJAX) ──────────────────────────────────────────
+    // ── Delivery Log Pagination (AJAX) ───────────────────────────────────────
 
     /**
-     * Wires each analytics accordion to load its log list on demand via the
+     * Wires each Delivery Log accordion to load its log list on demand via the
      * fwi_get_logs AJAX action.
      *
      * On first open, the controls bar and list are injected and an AJAX fetch
@@ -983,11 +1103,11 @@
         return pages;
     }
 
-    // ── Analytics API Toggle ─────────────────────────────────────────────────
+    // ── Delivery Log API Toggle ──────────────────────────────────────────────
 
     /**
-     * Wires up the Analytics API toggle switch, copy-key button, and
-     * regenerate-key button on the analytics page.
+     * Wires up the Delivery Log API toggle switch, copy-key button, and
+     * regenerate-key button on the Delivery Log page.
      */
     function initAnalyticsApiToggle() {
         var toggle   = document.getElementById('fwi-analytics-api-toggle');

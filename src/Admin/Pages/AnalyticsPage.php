@@ -9,15 +9,19 @@ use FormsWebhookIntegrator\Settings\SettingsManager;
 use FormsWebhookIntegrator\Webhook\WebhookLogger;
 
 /**
- * Handles the plugin's analytics admin page.
+ * Handles the plugin's Delivery Log admin page.
+ *
+ * Titled "Analytics" before 3.1.0. The class name, the FWI-analytics page
+ * slug, AJAX actions, nonces, option keys, and element IDs are unchanged so
+ * existing bookmarks, exports, and integrations keep working.
  *
  * Responsible for four concerns:
  *  - Processing the clear-logs POST early (via admin_init / processClearLogs).
  *  - Streaming a CSV or JSON file download (via admin_init / processExport).
- *  - Rendering the analytics page HTML: two accordions whose log lists are
+ *  - Rendering the Delivery Log page HTML: two accordions whose log lists are
  *    populated client-side via the fwi_get_logs AJAX action (handleGetLogsAjax).
  *    Only row counts are fetched server-side on initial page load.
- *  - Serving paginated, filtered log data as JSON for the analytics accordions.
+ *  - Serving paginated, filtered log data as JSON for the log accordions.
  *
  * Log data is read from the plugin's custom database table via WebhookLogger.
  */
@@ -145,7 +149,7 @@ final class AnalyticsPage
     }
 
     /**
-     * AJAX handler that toggles the analytics API on or off.
+     * AJAX handler that toggles the Delivery Log API on or off.
      *
      * When turning ON for the first time, generates an API key if none exists.
      * Returns the new active state and, when active, the key.
@@ -180,7 +184,7 @@ final class AnalyticsPage
     }
 
     /**
-     * AJAX handler that generates a new analytics API key and returns it.
+     * AJAX handler that generates a new Delivery Log API key and returns it.
      *
      * @return never
      */
@@ -199,7 +203,7 @@ final class AnalyticsPage
     }
 
     /**
-     * Renders the full analytics page HTML inside the WordPress admin wrapper.
+     * Renders the full Delivery Log page HTML inside the WordPress admin wrapper.
      *
      * Only row counts are fetched on page load. Log entries are loaded lazily
      * into each accordion via the fwi_get_logs AJAX action when the accordion
@@ -222,22 +226,22 @@ final class AnalyticsPage
 
         ?>
         <div class="wrap fwi-wrap fwi-analytics-wrap">
-            <h1>Webhook Analytics</h1>
+            <h1>Webhook Delivery Log</h1>
 
             <?php if ($cleared): ?>
                 <div class="notice notice-success is-dismissible"><p>All webhook logs have been cleared.</p></div>
             <?php endif; ?>
 
-            <!-- ── Analytics API Card ─────────────────────────────────────── -->
+            <!-- ── Delivery Log API Card ──────────────────────────────────── -->
             <div class="fwi-card fwi-analytics-api-card">
-                <h2 class="fwi-card-title">Analytics API</h2>
+                <h2 class="fwi-card-title">Delivery Log API</h2>
                 <p class="description" style="margin-bottom:12px;">
-                    Enable a read-only REST endpoint that returns all log data as JSON.
+                    Enable a read-only REST endpoint that returns all Delivery Log data as JSON.
                     Pass the API key as the <code>Authorization</code> header on every request.
                 </p>
 
                 <div class="fwi-toggle-row">
-                    <label class="fwi-toggle" for="fwi-analytics-api-toggle" aria-label="Toggle Analytics API active state">
+                    <label class="fwi-toggle" for="fwi-analytics-api-toggle" aria-label="Toggle Delivery Log API active state">
                         <input
                             type="checkbox"
                             id="fwi-analytics-api-toggle"

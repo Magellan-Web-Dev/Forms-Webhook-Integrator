@@ -14,8 +14,11 @@ use FormsWebhookIntegrator\Settings\SettingsManager;
  * Hooks into the fwi_submission action only when the webhook is marked active in
  * settings. On each submission it assembles a structured JSON payload — including
  * website metadata, client info, sanitised field values, IP-based geolocation
- * data via ipapi.co, and a UTC timestamp — then POSTs it to the webhook URL.
- * All requests (successful and failed) are written to the log via WebhookLogger.
+ * data via ipapi.co, and a UTC timestamp (date, time, and ISO 8601 datetime)
+ * — then POSTs it to every configured webhook URL. When a signing secret
+ * applies to an endpoint, its request carries an X-FWI-Signature HMAC of the
+ * exact body (see RequestSigner). All requests (successful and failed) are
+ * written to the Delivery Log via WebhookLogger.
  *
  * External code can trigger a submission via:
  *   do_action('fwi_submission', $formIdentifier, $formFields);
@@ -31,7 +34,7 @@ use FormsWebhookIntegrator\Settings\SettingsManager;
 final class WebhookHandler
 {
     /**
-     * Records each webhook request and its outcome for display on the analytics page.
+     * Records each webhook request and its outcome for display on the Delivery Log page.
      *
      * @var WebhookLogger
      */
@@ -81,7 +84,9 @@ final class WebhookHandler
      *     ipapi.co, and a timestamp.
      *  5. If outside-US blocking is enabled and the submitter's country is not
      *     "United States", abort and return a failure result.
-     *  6. JSON-encode the payload and POST it to the webhook.
+     *  6. JSON-encode the payload once and POST those exact bytes to each
+     *     webhook, signing each endpoint's copy of the headers with its own
+     *     effective secret when one applies.
      *  7. Log the outcome (success or failure) via WebhookLogger.
      *
      * @param array{form_name: string, form_id: string} $formIdentifier
@@ -106,7 +111,9 @@ final class WebhookHandler
      * @param array<string, string> $requestHeaders  Optional extra request headers (key → value).
      *                                              Merged after the settings-configured headers;
      *                                              caller-supplied values override settings values
-     *                                              for any shared keys.
+     *                                              for any shared keys. While signing applies to an
+     *                                              endpoint, a header named X-FWI-Signature (any
+     *                                              case) is replaced by the generated signature.
      *
      * @return WebhookResponse 'ok' is true on success, false on any failure.
      *                          'status' is the HTTP response code (0 when no HTTP
@@ -259,10 +266,15 @@ final class WebhookHandler
         // Assign IP address field — value is 'Unknown' if it could not be acquired
         $formData[$clientKeyName]['ip'] = $ip;
 
-        // Set timestamp
+        // Set timestamp — all three values are derived from one captured
+        // instant, so they always agree (even across a second or midnight
+        // boundary). date and time keep their pre-3.1.0 formats; datetime is
+        // the same UTC instant in ISO 8601.
+        $submittedAt = time();
         $formData['timestamp'] = [
-            'date' => gmdate('Y-m-d'),
-            'time' => gmdate('H:i:s'),
+            'date'     => gmdate('Y-m-d', $submittedAt),
+            'time'     => gmdate('H:i:s', $submittedAt),
+            'datetime' => gmdate('Y-m-d\TH:i:s\Z', $submittedAt),
         ];
 
         // Convert form data to JSON
@@ -273,7 +285,9 @@ final class WebhookHandler
             return new WebhookResponse(ok: false, msg: 'There was an issue compiling the submission data to send to the webhook.');
         }
 
-        // Build shared headers — Content-Type first, then settings headers, then caller-supplied headers
+        // Build shared headers — Content-Type first, then settings headers, then caller-supplied headers.
+        // These are the base for every endpoint; each endpoint's signature (if any) is
+        // added to its own copy below, because endpoints can have different secrets.
         $headers = ['Content-Type' => 'application/json'];
 
         foreach ($this->settings->getWebhookHeaders() as $customHeader) {
@@ -314,9 +328,29 @@ final class WebhookHandler
                 $label = 'Webhook ' . ($idx + 1);
             }
 
+            // Sign the final encoded body — the exact bytes sent below — with
+            // this endpoint's effective secret. Unsigned endpoints get the
+            // shared headers unchanged.
+            $signingSecret   = $this->settings->getEffectiveSigningSecret($webhook);
+            $endpointHeaders = RequestSigner::sign($headers, $jsonData, $signingSecret);
+
+            // Exactly what was sent, plus the endpoint identity a background
+            // retry needs to re-sign with the then-current secret: the
+            // configured base URL (the request URL also carries appended query
+            // parameters) and its position. Never the secret itself.
+            $delivery = [
+                'url'            => $webhookUrl,
+                'headers'        => $endpointHeaders,
+                'body'           => $jsonData,
+                'label'          => $label,
+                'endpoint_url'   => (string) ($webhook['url'] ?? ''),
+                'endpoint_index' => (int) $idx,
+                'signed'         => $signingSecret !== '',
+            ];
+
             $response = wp_safe_remote_post($webhookUrl, [
                 'body'    => $jsonData,
-                'headers' => $headers,
+                'headers' => $endpointHeaders,
                 'timeout' => $webhookTimeout,
             ]);
 
@@ -334,7 +368,7 @@ final class WebhookHandler
 
                 $overallOk          = false;
                 $lastResponse       = new WebhookResponse(ok: false, msg: 'There was an issue submitting the form data through the webhook.');
-                $failedDeliveries[] = ['url' => $webhookUrl, 'headers' => $headers, 'body' => $jsonData, 'label' => $label];
+                $failedDeliveries[] = $delivery;
                 continue;
             }
 
@@ -346,7 +380,7 @@ final class WebhookHandler
             if (!$okResponse) {
                 error_log('FWI Webhook response (' . $label . '): ' . $responseBody);
                 $overallOk          = false;
-                $failedDeliveries[] = ['url' => $webhookUrl, 'headers' => $headers, 'body' => $jsonData, 'label' => $label];
+                $failedDeliveries[] = $delivery;
             }
 
             $this->logger->log(

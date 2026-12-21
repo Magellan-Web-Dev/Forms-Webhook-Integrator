@@ -5,6 +5,8 @@ namespace FormsWebhookIntegrator\Webhook;
 
 if (!defined('ABSPATH')) exit;
 
+use FormsWebhookIntegrator\Settings\SettingsManager;
+
 /**
  * Schedules and executes background retries for failed webhook deliveries.
  *
@@ -25,6 +27,25 @@ if (!defined('ABSPATH')) exit;
  * necessarily hold the unredacted request (it must be re-sent as-is, including
  * any auth headers); they are admin-only wp_options data and are deleted on
  * success, on give-up, and by a daily stale-row sweep.
+ *
+ * Request signing (since 3.1.0): the one exception to verbatim replay is the
+ * X-FWI-Signature header. Rows queued since 3.1.0 also record the endpoint's
+ * identity — its configured base URL and position, never a signing secret —
+ * and whether the original send was signed. On each attempt the unchanged
+ * stored body is re-signed with that endpoint's current effective secret
+ * (see RequestSigner), so:
+ *  - a rotated secret (endpoint or shared) signs the identical bytes with the
+ *    new key from the next attempt;
+ *  - a cleared secret sends the next attempt unsigned (the previously
+ *    generated signature is removed; a custom header of that name configured
+ *    while signing was off is left alone);
+ *  - a newly configured secret signs the next attempt.
+ * When the endpoint can no longer be found (removed, or its URL edited), the
+ * row is replayed exactly as stored — original URL and headers, including the
+ * signature computed when it was queued — and never re-signed with another
+ * endpoint's secret. The request URL is never changed, so a queued delivery is
+ * never redirected to another endpoint. Rows queued before 3.1.0 carry no
+ * endpoint identity and keep their previous behaviour: verbatim replay.
  *
  * Note: WP-Cron fires on page traffic, so on a low-traffic site each delay
  * is a floor — the retry runs on the first page load after it is due.
@@ -64,15 +85,27 @@ final class RetryManager
     private const STALE_AGE = 172800;
 
     /**
-     * Records each retry attempt and its outcome for display on the analytics page.
+     * Records each retry attempt and its outcome for display on the Delivery Log page.
      *
      * @var WebhookLogger
      */
     private readonly WebhookLogger $logger;
 
-    public function __construct()
+    /**
+     * Reads the current endpoints and signing secrets when re-signing a retry.
+     *
+     * @var SettingsManager
+     */
+    private readonly SettingsManager $settings;
+
+    /**
+     * @param SettingsManager|null $settings Shared settings store; a fresh one is
+     *                                       created when omitted (it holds no state).
+     */
+    public function __construct(?SettingsManager $settings = null)
     {
-        $this->logger = new WebhookLogger();
+        $this->logger   = new WebhookLogger();
+        $this->settings = $settings ?? new SettingsManager();
     }
 
     /**
@@ -100,8 +133,14 @@ final class RetryManager
      * the serialized cron option small. Unique ids also sidestep WP-Cron's
      * duplicate-event suppression for near-simultaneous submissions.
      *
-     * @param array<int, array{url: string, headers: array<string, string>, body: string, label: string}> $failedDeliveries
-     *        Failed deliveries as collected by WebhookHandler, replayed verbatim.
+     * Deliveries that identify their endpoint (endpoint_url, as WebhookHandler
+     * supplies since 3.1.0) are stored with that identity and the original
+     * signed flag so each attempt can be re-signed with the current secret.
+     * Signing secrets are never stored. Deliveries without it are stored in
+     * the pre-3.1.0 shape and replayed verbatim.
+     *
+     * @param array<int, array{url: string, headers: array<string, string>, body: string, label: string, endpoint_url?: string, endpoint_index?: int, signed?: bool}> $failedDeliveries
+     *        Failed deliveries as collected by WebhookHandler.
      *
      * @return void
      */
@@ -114,14 +153,22 @@ final class RetryManager
 
             $id = wp_generate_uuid4();
 
-            add_option(self::OPTION_PREFIX . $id, [
+            $row = [
                 'url'        => (string) $delivery['url'],
                 'headers'    => (array) ($delivery['headers'] ?? []),
                 'body'       => (string) $delivery['body'],
                 'label'      => (string) ($delivery['label'] ?? ''),
                 'attempts'   => 1,
                 'created_at' => time(),
-            ], '', false);
+            ];
+
+            if (isset($delivery['endpoint_url']) && is_string($delivery['endpoint_url']) && $delivery['endpoint_url'] !== '') {
+                $row['endpoint_url']   = $delivery['endpoint_url'];
+                $row['endpoint_index'] = isset($delivery['endpoint_index']) ? (int) $delivery['endpoint_index'] : null;
+                $row['signed']         = !empty($delivery['signed']);
+            }
+
+            add_option(self::OPTION_PREFIX . $id, $row, '', false);
 
             $this->scheduleEvent($id, self::retryDelay(1));
         }
@@ -181,8 +228,11 @@ final class RetryManager
      *
      * Idempotent against a missing row (already completed, cleared on
      * deactivation, or swept), so a stray duplicate cron event is harmless.
-     * Every attempt is logged with a "(retry N/3)" label suffix so retries are
-     * identifiable on the analytics page alongside the original failure.
+     * Every attempt is logged with a "(retry N/6)" label suffix so retries are
+     * identifiable on the Delivery Log page alongside the original failure.
+     *
+     * The stored URL and body are always sent unchanged; only the signature
+     * header may differ from the stored headers (see retryHeaders()).
      *
      * @param string $retryId UUID suffix of the pending retry's option row.
      *
@@ -203,7 +253,7 @@ final class RetryManager
 
         $response = wp_safe_remote_post((string) $row['url'], [
             'body'    => (string) $row['body'],
-            'headers' => (array) ($row['headers'] ?? []),
+            'headers' => $this->retryHeaders($row),
             'timeout' => (int) apply_filters('fwi_webhook_timeout', 10),
         ]);
 
@@ -254,6 +304,52 @@ final class RetryManager
         $row['attempts'] = $attempt;
         update_option($optionName, $row, false);
         $this->scheduleEvent($retryId, self::retryDelay($attempt));
+    }
+
+    /**
+     * Returns the headers for the next attempt of a stored delivery.
+     *
+     *  - Rows without endpoint identity (queued before 3.1.0, or handed in
+     *    without it): the stored headers, verbatim — the previous behaviour.
+     *  - Endpoint no longer configured (removed, or URL edited): the stored
+     *    headers, verbatim, including any signature computed when queued. No
+     *    other endpoint's secret is ever used.
+     *  - Endpoint still configured: the stored headers with the generated
+     *    signature removed (when the original send was signed), then re-signed
+     *    over the unchanged stored body with the endpoint's current effective
+     *    secret — or left unsigned when no secret applies any more.
+     *
+     * @param array<string, mixed> $row A pending retry row.
+     *
+     * @return array<int|string, mixed>
+     */
+    private function retryHeaders(array $row): array
+    {
+        $headers = (array) ($row['headers'] ?? []);
+
+        $endpointUrl = $row['endpoint_url'] ?? null;
+        if (!is_string($endpointUrl) || $endpointUrl === '') {
+            return $headers;
+        }
+
+        $index   = isset($row['endpoint_index']) && is_numeric($row['endpoint_index']) ? (int) $row['endpoint_index'] : null;
+        $webhook = $this->settings->findWebhook($endpointUrl, $index);
+
+        if ($webhook === null) {
+            return $headers;
+        }
+
+        if (!empty($row['signed'])) {
+            // The original send was signed, so any signature-named header in
+            // the stored request is the one this plugin generated.
+            $headers = RequestSigner::withoutSignatureHeader($headers);
+        }
+
+        return RequestSigner::sign(
+            $headers,
+            (string) ($row['body'] ?? ''),
+            $this->settings->getEffectiveSigningSecret($webhook)
+        );
     }
 
     /**

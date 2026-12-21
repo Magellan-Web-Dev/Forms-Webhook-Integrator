@@ -9,9 +9,13 @@ use FormsWebhookIntegrator\Settings\SettingsManager;
 use FormsWebhookIntegrator\Webhook\WebhookLogger;
 
 /**
- * Registers and handles the read-only analytics REST API endpoint.
+ * Registers and handles the read-only Delivery Log REST API endpoint.
  *
  * Route: GET /wp-json/fwi/v1/analytics
+ *
+ * The route, class name, option keys, authentication, error codes/messages,
+ * and response structure are unchanged from when the admin page was titled
+ * "Analytics", so existing API clients keep working.
  *
  * Query parameters:
  *   page     - 1-based page number (default: 1)

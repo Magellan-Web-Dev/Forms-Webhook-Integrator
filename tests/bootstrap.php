@@ -28,6 +28,12 @@ function fwi_reset(): void
         'geo'         => null, // wp_remote_get() result for the ipapi.co lookup.
         'cron'        => [],   // Scheduled single events.
         'log_rows'    => [],   // Rows written through $wpdb->insert().
+        'db_results'  => [],   // What $wpdb->get_results() returns.
+        'db_var'      => 0,    // What $wpdb->get_var() returns.
+        'rest_routes' => [],   // register_rest_route() calls.
+        'menu'        => [],   // add_menu_page() / add_submenu_page() calls.
+        'scripts'     => [],   // wp_enqueue_*() / wp_localize_script() calls.
+        'can_manage'  => true, // current_user_can() result.
     ];
 
     // Hooks are per-test too, so callback counts can be asserted exactly.
@@ -137,12 +143,12 @@ final class FWI_Test_WPDB
 
     public function get_results($query = null, $output = null): array
     {
-        return [];
+        return $GLOBALS['FWI_T']['db_results'];
     }
 
     public function get_var($query = null)
     {
-        return 0;
+        return $GLOBALS['FWI_T']['db_var'];
     }
 
     public function delete(string $table, array $where, array $format = []): int
@@ -194,7 +200,8 @@ class WP_Error
 {
     public function __construct(
         private string $code = '',
-        private string $message = ''
+        private string $message = '',
+        private mixed $data = null
     ) {}
 
     public function get_error_code(): string
@@ -205,6 +212,11 @@ class WP_Error
     public function get_error_message(): string
     {
         return $this->message;
+    }
+
+    public function get_error_data(): mixed
+    {
+        return $this->data;
     }
 }
 
@@ -598,7 +610,196 @@ function plugin_basename(string $file): string
 
 function register_rest_route(string $namespace, string $route, array $args = []): bool
 {
+    $GLOBALS['FWI_T']['rest_routes'][] = ['namespace' => $namespace, 'route' => $route, 'args' => $args];
+
     return true;
+}
+
+// Admin / REST ────────────────────────────────────────────────────────────────
+// Used by suites that exercise admin pages, AJAX handlers, and the REST API.
+
+/**
+ * Thrown by the wp_send_json_*() stubs, which (like WordPress) never return.
+ */
+final class FWI_Json_Response extends RuntimeException
+{
+    public function __construct(
+        public readonly bool $success,
+        public readonly mixed $data
+    ) {
+        parent::__construct('JSON response sent');
+    }
+}
+
+function wp_send_json_success($data = null, $status = null, int $flags = 0): never
+{
+    throw new FWI_Json_Response(true, $data);
+}
+
+function wp_send_json_error($data = null, $status = null, int $flags = 0): never
+{
+    throw new FWI_Json_Response(false, $data);
+}
+
+function wp_create_nonce($action = -1): string
+{
+    return 'nonce-' . $action;
+}
+
+function wp_verify_nonce($nonce, $action = -1)
+{
+    return $nonce === 'nonce-' . $action ? 1 : false;
+}
+
+function current_user_can(string $capability, ...$args): bool
+{
+    return (bool) $GLOBALS['FWI_T']['can_manage'];
+}
+
+function wp_unslash($value)
+{
+    if (is_array($value)) {
+        return array_map('wp_unslash', $value);
+    }
+
+    return is_string($value) ? stripslashes($value) : $value;
+}
+
+function admin_url(string $path = ''): string
+{
+    return 'https://example.test/wp-admin/' . ltrim($path, '/');
+}
+
+function rest_url(string $path = ''): string
+{
+    return 'https://example.test/wp-json/' . ltrim($path, '/');
+}
+
+function esc_url($url): string
+{
+    return htmlspecialchars((string) $url, ENT_QUOTES);
+}
+
+function wp_nonce_url($actionUrl, $action = -1, string $name = '_wpnonce'): string
+{
+    return add_query_arg([$name => 'nonce-' . $action], (string) $actionUrl);
+}
+
+function wp_nonce_field($action = -1, string $name = '_wpnonce', bool $referer = true, bool $display = true): string
+{
+    $field = '<input type="hidden" name="' . esc_attr($name) . '" value="nonce-' . esc_attr((string) $action) . '">';
+
+    if ($display) {
+        echo $field;
+    }
+
+    return $field;
+}
+
+function checked($checked, $current = true, bool $display = true): string
+{
+    $result = (string) $checked === (string) $current ? " checked='checked'" : '';
+
+    if ($display) {
+        echo $result;
+    }
+
+    return $result;
+}
+
+function selected($selected, $current = true, bool $display = true): string
+{
+    $result = (string) $selected === (string) $current ? " selected='selected'" : '';
+
+    if ($display) {
+        echo $result;
+    }
+
+    return $result;
+}
+
+function submit_button($text = null, $type = 'primary', $name = 'submit', $wrap = true, $other = null): void
+{
+    echo '<input type="submit" name="' . esc_attr((string) $name) . '" value="' . esc_attr((string) ($text ?? 'Save Changes')) . '">';
+}
+
+function add_menu_page($page_title, $menu_title, $capability, $menu_slug, $callback = '', $icon_url = '', $position = null): string
+{
+    $GLOBALS['FWI_T']['menu'][] = compact('page_title', 'menu_title', 'capability', 'menu_slug') + ['parent_slug' => null];
+
+    return 'toplevel_page_' . $menu_slug;
+}
+
+function add_submenu_page($parent_slug, $page_title, $menu_title, $capability, $menu_slug, $callback = '', $position = null): string
+{
+    $GLOBALS['FWI_T']['menu'][] = compact('parent_slug', 'page_title', 'menu_title', 'capability', 'menu_slug');
+
+    return $parent_slug . '_page_' . $menu_slug;
+}
+
+function wp_enqueue_style($handle, $src = '', $deps = [], $ver = false, $media = 'all'): void
+{
+    $GLOBALS['FWI_T']['scripts'][] = ['type' => 'style', 'handle' => $handle, 'ver' => $ver];
+}
+
+function wp_enqueue_script($handle, $src = '', $deps = [], $ver = false, $args = []): void
+{
+    $GLOBALS['FWI_T']['scripts'][] = ['type' => 'script', 'handle' => $handle, 'ver' => $ver];
+}
+
+function wp_localize_script($handle, $objectName, $l10n): bool
+{
+    $GLOBALS['FWI_T']['scripts'][] = ['type' => 'localize', 'handle' => $handle, 'object' => $objectName, 'data' => $l10n];
+
+    return true;
+}
+
+class WP_REST_Server
+{
+    public const READABLE = 'GET';
+}
+
+class WP_REST_Request
+{
+    /**
+     * @param array<string, string> $headers Lower-case header name => value.
+     * @param array<string, mixed>  $params
+     */
+    public function __construct(
+        private array $headers = [],
+        private array $params = []
+    ) {}
+
+    public function get_header(string $key): ?string
+    {
+        return $this->headers[strtolower($key)] ?? null;
+    }
+
+    public function get_param(string $key): mixed
+    {
+        return $this->params[$key] ?? null;
+    }
+}
+
+class WP_REST_Response
+{
+    /** @var array<string, string> */
+    public array $headers = [];
+
+    public function __construct(
+        public mixed $data = null,
+        public int $status = 200
+    ) {}
+
+    public function header(string $key, string $value): void
+    {
+        $this->headers[$key] = $value;
+    }
+
+    public function get_data(): mixed
+    {
+        return $this->data;
+    }
 }
 
 // ─── Load the plugin ─────────────────────────────────────────────────────────

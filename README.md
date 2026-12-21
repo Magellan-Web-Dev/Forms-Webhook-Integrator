@@ -1,6 +1,6 @@
 # Forms Webhook Integrator
 
-A WordPress plugin that forwards Elementor Pro form submissions — classic forms and Atomic forms — and any other form to one or more configurable webhook endpoints as a structured JSON payload. Includes an admin settings UI, automatic background retries for failed deliveries, per-endpoint analytics logging with label-based filtering, a read-only REST API, and automatic updates from GitHub releases.
+A WordPress plugin that forwards Elementor Pro form submissions — classic forms and Atomic forms — and any other form to one or more configurable webhook endpoints as a structured JSON payload. Includes an admin settings UI, optional HMAC request signing, automatic background retries for failed deliveries, a per-endpoint Delivery Log with label-based filtering, a read-only REST API, and automatic updates from GitHub releases.
 
 ---
 
@@ -37,7 +37,7 @@ Elementor Pro ships two different form systems and this plugin supports both. Th
 | **Classic Elementor form** (the *Form* widget) | **Captured automatically.** Nothing to configure — every submission is forwarded as soon as the webhook is Active, through Elementor's `elementor_pro/forms/new_record` hook. |
 | **Atomic form** (the *Atomic form* element, `e-form`) | **Opt in per form.** In the Elementor editor, select the Atomic form element and add **Forms Webhook Integrator** under *Actions after submit*. Atomic forms run an explicit list of actions on submit, so nothing is sent until that action is selected. |
 
-Once connected, Atomic submissions run through exactly the same pipeline as classic ones: the same webhook endpoints, the same JSON payload, the same Analytics logging, the same [Excluded Forms](#excluded-forms) list, the same [per-form overrides](#specific-form-url-query-and-headers), and the same [Webhook Failure Mode](#failure-handling--background-retries) retry policy. Atomic forms are discovered from the site's Elementor data and appear in the settings UI under their configured **Form name**.
+Once connected, Atomic submissions run through exactly the same pipeline as classic ones: the same webhook endpoints, the same JSON payload, the same [request signing](#request-signing-hmac), the same Delivery Log entries, the same [Excluded Forms](#excluded-forms) list, the same [per-form overrides](#specific-form-url-query-and-headers), and the same [Webhook Failure Mode](#failure-handling--background-retries) retry policy. Atomic forms are discovered from the site's Elementor data and appear in the settings UI under their configured **Form name**.
 
 ### Elementor's native "Webhook" action is separate
 
@@ -55,7 +55,7 @@ If a form already has this action saved and the webhook is later switched to **I
 
 ### Visitor-facing errors on Atomic forms
 
-With **Show error to visitor**, this action returns a failed result to Elementor, which records it in the action results and the Submissions action log. Note that Elementor Pro 4.2.3 only switches an Atomic form into its error state for actions that fail through its own internal failure path, so a returned failure — from this action or from Elementor's own native Webhook action — does not by itself show the visitor an error. The failure is always recorded in Analytics. **Retry in background** (the default) is unaffected: failed deliveries are queued and replayed exactly as they are for classic forms.
+With **Show error to visitor**, this action returns a failed result to Elementor, which records it in the action results and the Submissions action log. Note that Elementor Pro 4.2.3 only switches an Atomic form into its error state for actions that fail through its own internal failure path, so a returned failure — from this action or from Elementor's own native Webhook action — does not by itself show the visitor an error. The failure is always recorded in the Delivery Log. **Retry in background** (the default) is unaffected: failed deliveries are queued and replayed exactly as they are for classic forms.
 
 ---
 
@@ -71,22 +71,36 @@ A toggle that enables or disables the webhook globally. The toggle is hidden unt
 
 #### Webhook Endpoints
 
-The settings page starts with a single webhook block. Use **+ Add Additional URL** to add more endpoints; the second and subsequent blocks each have a **Remove** button. When more than one endpoint is configured, every form submission is sent to **all** of them in sequence, with each endpoint producing its own separate log entry in Analytics.
+The settings page starts with a single webhook block. Use **+ Add Additional URL** to add more endpoints; the second and subsequent blocks each have a **Remove** button. When more than one endpoint is configured, every form submission is sent to **all** of them in sequence, with each endpoint producing its own separate entry in the [Delivery Log](#delivery-log).
 
 Each webhook block contains:
 
 | Field | Description |
 |---|---|
 | **Webhook URL** | The full URL the plugin POSTs JSON to for this endpoint on every form submission. |
-| **Label** | An optional human-readable name for this endpoint (e.g. `CRM`, `Slack`). Labels appear as coloured badges on Analytics log entries and are available as a filter on the Analytics page. |
-| **Test Webhook** | Sends a lightweight test payload (`{"msg": "Webhook submission test"}`) to the URL currently typed in this block's URL field. Displays the HTTP response code inline without saving, and persists the result so it is visible on the next page load for that specific endpoint. |
+| **Label** | An optional human-readable name for this endpoint (e.g. `CRM`, `Slack`). Labels appear as coloured badges on Delivery Log entries and are available as a filter on the Delivery Log page. |
+| **Signing secret** | *Optional, since 3.1.0.* When set, requests to this endpoint are signed with it instead of the shared **Signing secret (HMAC)**, so one receiver never holds the key that signs requests for the others. A status line under the field shows which secret currently applies to this block (its own, the shared one, or none) and flags unsaved changes. See [Request Signing (HMAC)](#request-signing-hmac). |
+| **Test Webhook** | Sends a lightweight test payload (`{"msg": "Webhook submission test"}`) to the URL currently typed in this block's URL field. Displays the HTTP response code inline without saving, and persists the result so it is visible on the next page load for that specific endpoint. See [Test Webhook and unsaved changes](#test-webhook-and-unsaved-changes). |
+
+#### Test Webhook and unsaved changes
+
+**Test Webhook** uses what is currently on the page, **including unsaved edits**, so a new URL or secret can be checked before saving:
+
+- The URL typed in that block.
+- That block's signing secret, or — when it is empty — the value currently in the shared **Signing secret (HMAC)** field. If neither is filled in, the test is sent unsigned.
+- Custom headers (global headers) always come from **saved** settings.
+
+A signed test's result message names which secret signed it (*"Signed with this webhook's own secret."* or *"Signed with the shared signing secret."*), never the secret itself. An unsigned test shows the same message as before 3.1.0. This works the same for blocks added with **+ Add Additional URL** and for blocks that move up after another is removed.
+
+Form submissions and background retries always use **saved** settings. The status line under each secret field says so when it shows an unsaved change.
 
 #### Other Settings
 
 | Field | Description |
 |---|---|
 | **Webhook Failure Mode** | What happens when a webhook delivery fails for an **Elementor form** submission. **Retry in background** (default): the visitor still sees a successful submission and the failed delivery is retried automatically in the background. **Show error to visitor**: the form displays an error message immediately. See [Failure Handling & Background Retries](#failure-handling--background-retries). |
-| **Global Headers** | Custom HTTP headers included on every webhook request to every endpoint (e.g. `Authorization: Bearer …`). Added via a key/value builder; any header here is merged after `Content-Type: application/json`. |
+| **Signing secret (HMAC)** | *Optional, since 3.1.0.* A shared secret used to sign requests to every endpoint that has no signing secret of its own. When any secret applies, each request carries an `X-FWI-Signature: sha256=<hex>` header. Leave it, and every endpoint secret, empty to keep sending unsigned requests, which is the default and how existing installations behave after upgrading. See [Request Signing (HMAC)](#request-signing-hmac). |
+| **Global Headers** | Custom HTTP headers included on every webhook request to every endpoint (e.g. `Authorization: Bearer …`). Added via a key/value builder; any header here is merged after `Content-Type: application/json`. While signing applies, a header named `X-FWI-Signature` (in any letter case) is replaced by the generated signature; when signing is off it is sent as configured. |
 | **Global URL Query Parameters** | Key/value pairs appended as a query string to every webhook URL on every request, and also sent in the payload's `custom_parameters` block. Also includes an **Include Page URL Parameters** checkbox — when enabled, any query parameters present in the URL of the page where the form was submitted (e.g. `?utm_source=google&gclid=…`) are automatically appended to the webhook URL on every form submission. |
 | **Client First Name** | Embedded in the `website_info.client` block of every payload. |
 | **Client Last Name** | Embedded in the `website_info.client` block of every payload. |
@@ -106,7 +120,7 @@ Per-form overrides for URL query parameters and request headers. Each active (no
 - **Form ID** — an optional identifier sent as `form_id` directly alongside `form_name` in the webhook payload for that form's submissions only.
 - **Include Page URL Parameters** — a checkbox that enables page URL parameter passthrough for this form only, regardless of the global setting. When enabled, query parameters from the page URL are appended to the webhook URL for that form's submissions.
 - **URL Query Parameters** — appended on top of the global query parameters for that form's requests only. Also sent in the payload's `custom_parameters` block, where they override any global parameter of the same name.
-- **Request Headers** — merged after the global headers for that form's requests only.
+- **Request Headers** — merged after the global headers for that form's requests only. Like global headers, they cannot override the generated `X-FWI-Signature` header while signing applies.
 
 Per-form settings are preserved in the database even while a form is excluded, so the configuration is restored automatically when the form is re-enabled.
 
@@ -122,7 +136,7 @@ When page URL parameters are included, they are merged in the following order (l
 
 ## Webhook Payload
 
-Every webhook POST sends `Content-Type: application/json` with the following body structure:
+Every webhook POST sends `Content-Type: application/json`, plus an `X-FWI-Signature` header when a signing secret applies (see [Request Signing (HMAC)](#request-signing-hmac)), with the following body structure:
 
 ```json
 {
@@ -175,8 +189,9 @@ Every webhook POST sends `Content-Type: application/json` with the following bod
     "ip": "203.0.113.5"
   },
   "timestamp": {
-    "date": "2025-04-15",
-    "time": "14:32:00"
+    "date": "2026-12-21",
+    "time": "14:32:00",
+    "datetime": "2026-12-21T14:32:00Z"
   }
 }
 ```
@@ -184,6 +199,20 @@ Every webhook POST sends `Content-Type: application/json` with the following bod
 `submission_data` keys are the Elementor field IDs for classic forms (and the field labels, falling back to field IDs, for Atomic forms); values are sanitised strings, or arrays of sanitised strings for multi-value fields. When a submission has no fields at all, `submission_data` is omitted, as in earlier versions. `fields` carries the same values again with each field's ID and label — see [The `fields` array](#the-fields-array). `website_info.id` is the optional identifier configured in Webhook Settings (empty string when not set). `website_info.client.id` is the optional client identifier configured in Webhook Settings (empty string when not set). `website_info.page.url` is the clean URL of the page the form was submitted from (no query string), and `website_info.page.query` is an associative array of any URL parameters that were present on that page — both derived from the HTTP referrer. `form_id` is an optional per-form identifier configured in the Specific Form URL Query And Headers section (empty string when not set). `custom_parameters` is an associative array of the configured URL query parameters — the global query parameters merged with that form's per-form query parameters, where a per-form key overrides the same global key. It is always present (an empty array when none are configured). Parameters from the page URL are **not** included there; they are reported in `website_info.page.query`. `client_location_data` is populated via a live lookup to [ipapi.co](https://ipapi.co). If the IP cannot be resolved, the block contains an `"error"` key instead of location fields.
 
 HTTP `200`, `201`, `202`, and `204` responses are treated as success. Any other status code, or a transport-level error, is recorded as a failure.
+
+### The `timestamp` block
+
+All three values describe the same instant (when the submission was processed) and are always in **UTC**.
+
+| Key | Format | Example | Since |
+|---|---|---|---|
+| `date` | `YYYY-MM-DD` | `2026-12-21` | Unchanged from earlier versions |
+| `time` | `HH:MM:SS` (24-hour) | `14:32:00` | Unchanged from earlier versions |
+| `datetime` | ISO 8601 UTC, `YYYY-MM-DDTHH:MM:SSZ` | `2026-12-21T14:32:00Z` | 3.1.0 |
+
+`datetime` always equals `date + "T" + time + "Z"`, and it is always present; there is no setting to turn it off. When a submission goes to several endpoints, all of them receive the same timestamp.
+
+> **Compatibility:** `date` and `time` keep their names, formats, and time zone. Receivers that ignore unknown keys need no changes. A receiver that validates `timestamp` against an exact schema must allow the new `datetime` key. A [background retry](#failure-handling--background-retries) re-sends the original body, so it carries the original submission time, and a retry queued before 3.1.0 has no `datetime`. Existing Delivery Log entries are not rewritten.
 
 ### The `fields` array
 
@@ -223,19 +252,115 @@ For Atomic forms, `fields` keeps each field's original ID next to its label. Two
 
 The **Webhook Failure Mode** setting controls what an Elementor form visitor experiences — on classic and Atomic forms alike — when one or more webhook deliveries fail (for example, when an endpoint is temporarily down):
 
-- **Retry in background** (default) — the form shows its normal success state, so visitors never see an error for a temporary outage and are not tempted to re-submit. Each failed delivery is retried automatically on a backoff schedule: roughly **5 minutes**, **30 minutes**, **2 hours**, **6 hours**, and finally **16 hours** after the previous attempt — up to 5 retries spanning about 24 hours in total, so short blips recover within minutes while an overnight outage is still covered. After the sixth failed attempt the delivery is abandoned; every attempt remains visible in Analytics.
+- **Retry in background** (default) — the form shows its normal success state, so visitors never see an error for a temporary outage and are not tempted to re-submit. Each failed delivery is retried automatically on a backoff schedule: roughly **5 minutes**, **30 minutes**, **2 hours**, **6 hours**, and finally **16 hours** after the previous attempt — up to 5 retries spanning about 24 hours in total, so short blips recover within minutes while an overnight outage is still covered. After the sixth failed attempt the delivery is abandoned; every attempt remains visible in the Delivery Log.
 - **Show error to visitor** — the form displays an error message immediately when any delivery fails (the original behavior).
 
 How retries work:
 
 - **Only the endpoints that failed are retried.** With multiple webhooks configured, endpoints that already accepted the submission are never sent a duplicate.
-- **The exact original request is replayed** — same URL (including query parameters), same headers, same JSON body (including its `fields` array) — even if the webhook settings change between the submission and the retry. Retries queued by an earlier version, before `fields` existed, are replayed exactly as they were queued.
-- **Every attempt is logged.** Retry attempts appear as their own Analytics entries with the attempt number appended to the webhook label, e.g. `CRM (retry 2/6)`, making them easy to correlate with the original failed entry.
+- **The original request is replayed** — same URL (including query parameters), same headers, same JSON body byte for byte (including its `fields` array and `timestamp`) — even if the webhook settings change between the submission and the retry. The one exception is the `X-FWI-Signature` header of retries queued by 3.1.0 or later, which is recomputed from the endpoint's current saved secret on each attempt; see [Retries, rotation, and removed endpoints](#retries-rotation-and-removed-endpoints). Retries queued by an earlier version are replayed exactly as they were queued.
+- **Every attempt is logged.** Retry attempts appear as their own Delivery Log entries with the attempt number appended to the webhook label, e.g. `CRM (retry 2/6)`, making them easy to correlate with the original failed entry.
 - **The schedule is tunable per site.** The delays are filterable via `fwi_retry_schedule` (an array of seconds before each retry), so an individual site can shorten or stretch the backoff without code changes to the plugin.
 - **Scope: Elementor submissions only** (classic and Atomic). Submissions sent through the [`fwi_submission` action hook](#public-action-hook) or [`fwi_submit_form()`](#result-aware-helper-function) are never retried automatically — those callers receive the real result and are expected to handle failures themselves.
 - **Pre-dispatch rejections are never retried.** A submission blocked by the **Block Submissions Outside US** setting (or one that never dispatched because the integration is inactive, the form is excluded, or no URL is configured) still shows an error even in retry mode — there is nothing to retry.
 - **Timing is a floor, not a guarantee.** Retries run on WP-Cron, which fires on page traffic. On a low-traffic site a retry executes on the first page load after its scheduled time has passed.
 - **Deactivating the plugin discards pending retries.** Their earlier attempts remain in the log; nothing is rescheduled on reactivation.
+
+---
+
+## Request Signing (HMAC)
+
+*Since 3.1.0.* Signing is optional and **off by default**. Until a secret is saved, requests are sent exactly as before, with no new header, so upgrading changes nothing for existing sites and receivers.
+
+### Header format
+
+When a secret applies to an endpoint, every request to it carries one extra header:
+
+```
+X-FWI-Signature: sha256=<hex>
+```
+
+`<hex>` is the lowercase hexadecimal HMAC-SHA256 of the **exact request body bytes**, keyed with the secret. The body is JSON-encoded once, and those same bytes are both signed and sent, so the receiver must verify the raw body before parsing or re-encoding it.
+
+Signed requests include:
+
+- form submissions from classic and Atomic Elementor forms, the [`fwi_submission` action hook](#public-action-hook), and [`fwi_submit_form()`](#result-aware-helper-function)
+- **Test Webhook** requests (see [Test Webhook and unsaved changes](#test-webhook-and-unsaved-changes))
+- [background retries](#failure-handling--background-retries)
+
+### Configuring
+
+1. Go to **Webhook Integrator → Settings**.
+2. To sign every endpoint with one key, fill in **Signing secret (HMAC)**.
+3. To give an endpoint its own key, fill in the **Signing secret** field in that endpoint's block. It takes precedence over the shared secret for that endpoint only.
+4. Click **Save Settings**, then give each secret to the receiver that will verify it, over a secure channel.
+
+| Which secret signs a request | Result |
+|---|---|
+| The endpoint's own signing secret is set | Signed with the endpoint's secret |
+| Endpoint secret empty, shared **Signing secret (HMAC)** set | Signed with the shared secret |
+| Both empty (the default) | Unsigned. No `X-FWI-Signature` header is added |
+
+Each endpoint is signed separately, so endpoints with different secrets each receive their own correct signature over the same body.
+
+### Verifying on the receiver
+
+PHP:
+
+```php
+$body      = file_get_contents('php://input');   // raw bytes, before json_decode()
+$expected  = 'sha256=' . hash_hmac('sha256', $body, $secret);
+$signature = $_SERVER['HTTP_X_FWI_SIGNATURE'] ?? '';
+
+if (!hash_equals($expected, $signature)) {       // constant-time comparison
+    http_response_code(401);
+    exit;
+}
+
+$data = json_decode($body, true);
+```
+
+Node.js:
+
+```js
+const crypto = require('crypto');
+
+// rawBody: the request body as a Buffer, captured before JSON.parse()
+const expected = Buffer.from('sha256=' + crypto.createHmac('sha256', secret).update(rawBody).digest('hex'));
+const received = Buffer.from(req.get('X-FWI-Signature') || '');
+
+if (expected.length !== received.length || !crypto.timingSafeEqual(expected, received)) {
+  return res.status(401).end();
+}
+```
+
+### Custom headers
+
+While a request is signed, any global, per-form, or caller-supplied header named `X-FWI-Signature`, in any letter case, is dropped and exactly one generated header is sent. When signing is off for an endpoint, custom headers, including one named `X-FWI-Signature`, are sent exactly as configured, as in earlier versions.
+
+### Secret storage
+
+- Secrets are stored in the WordPress options table: the shared secret in `FWI_signing_secret`, and each endpoint secret as a `secret` key on its entry in `FWI_webhooks`.
+- They are shown only in the settings fields, to users who can manage the settings.
+- They are never sent in payloads, request URLs, or headers (only the derived signature is sent). They are never written to the Delivery Log, CSV/JSON exports, REST API or AJAX responses, `failedDeliveries`, or retry records.
+- Secrets are stored exactly as typed, apart from surrounding whitespace and control characters, up to 512 characters. Characters such as `%`, `<`, and `&` are kept, so the receiver's copy matches.
+
+### Retries, rotation, and removed endpoints
+
+A background retry re-sends the stored URL and body unchanged. For retries queued by 3.1.0 or later, the `X-FWI-Signature` header is recomputed on every attempt from the endpoint's **current** saved secret. The retry record stores which endpoint the delivery belongs to (its configured URL, without the query parameters added at send time, and its position, used only to tell apart blocks that share a URL) and whether it was signed. It never stores a secret.
+
+| Change after a delivery was queued | Next retry attempt |
+|---|---|
+| Nothing | Same body, same signature |
+| Secret rotated (endpoint or shared) | Same body, signed with the new secret. Update the receiver at the same time, or have it accept both secrets for about 24 hours (the length of the retry schedule) |
+| Endpoint secret cleared, shared secret set | Signed with the shared secret |
+| All applicable secrets cleared | Sent unsigned. The earlier generated signature is removed |
+| Signing turned on | Signed with the new secret |
+| Other endpoints added, removed, or re-ordered | The endpoint is still found by its URL and signed with its own current secret |
+| This endpoint removed, or its URL edited | Replayed exactly as queued: same URL and headers, including the signature computed when it was queued. Never re-signed with another endpoint's secret and never sent to a different URL |
+| Retry queued before 3.1.0 | Replayed exactly as queued, unsigned, as in earlier versions |
+
+Removing an endpoint does not cancel retries that are already queued for it; they continue until they succeed or are abandoned after the sixth attempt. Deactivating the plugin discards all pending retries.
 
 ---
 
@@ -409,7 +534,7 @@ The input format does not change the return value or retry behaviour described b
 | `status` | `int` | HTTP status code returned by the webhook endpoint. `0` when no HTTP response was received (early exits, transport-level errors). |
 | `msg` | `string` | User-facing error description when `ok` is `false`; empty string on success. |
 | `data` | `mixed` | The webhook's response body when an HTTP response was received. JSON-decoded if the body is valid JSON, raw string otherwise. `null` for early exits (inactive integration, excluded form, missing URL, etc.) and transport-level errors. Not intended for public display. |
-| `failedDeliveries` | `array` | One entry per endpoint whose dispatch failed, each an array with `url`, `headers`, `body`, and `label` keys describing the exact request that was sent. Always empty for early exits where nothing was dispatched. The Elementor bridge uses this to queue [background retries](#failure-handling--background-retries); external callers may use it to implement their own retry logic. |
+| `failedDeliveries` | `array` | One entry per endpoint whose dispatch failed, each an array with `url`, `headers`, `body`, and `label` keys describing the exact request that was sent (`headers` include that endpoint's `X-FWI-Signature` when it was signed). Since 3.1.0 each entry also has `endpoint_url` (the configured base URL, without appended query parameters), `endpoint_index` (the endpoint's position in the settings), and `signed` (`bool`). Signing secrets are never included. Always empty for early exits where nothing was dispatched. The Elementor bridge uses this to queue [background retries](#failure-handling--background-retries); external callers may use it to implement their own retry logic. |
 
 Properties are readonly and cannot be modified after the object is created.
 
@@ -419,9 +544,11 @@ If the webhook integration is disabled in settings, `fwi_submit_form()` returns 
 
 ---
 
-## Analytics
+## Delivery Log
 
-**Webhook Integrator → Analytics** displays a log of every webhook request the plugin has made.
+**Webhook Integrator → Delivery Log** displays a log of every webhook request the plugin has made.
+
+> **Renamed in 3.1.0.** This page was called **Analytics** in earlier versions. Only the wording changed: its address (`wp-admin/admin.php?page=FWI-analytics`), the [REST route](#delivery-log-rest-api), AJAX actions, nonces, option keys, the database table, exports, and filters are all unchanged, so bookmarks, API clients, and existing log entries keep working.
 
 ### Total Requests / Total Errors
 
@@ -432,6 +559,8 @@ Each accordion shows its entries newest-first. Per-entry data includes:
 - The full webhook URL (including query string) that was used
 - The JSON request payload that was sent
 - The raw response body received
+
+Request headers, including `X-FWI-Signature`, are not logged, and signing secrets never appear in the log, its exports, or the REST API.
 
 When multiple webhook endpoints are configured, each endpoint generates its **own separate log entry** per form submission, making it easy to see which endpoint succeeded or failed independently.
 
@@ -467,15 +596,17 @@ A daily WP-Cron event automatically purges log rows older than the **Log Retenti
 
 ---
 
-## Analytics REST API
+## Delivery Log REST API
 
-The plugin exposes a read-only REST endpoint that returns the same data as the **Export JSON** action on the Analytics page.
+The plugin exposes a read-only REST endpoint that returns the same data as the **Export JSON** action on the Delivery Log page.
 
 **Route:** `GET /wp-json/fwi/v1/analytics`
 
+The route keeps its original `analytics` path. The 3.1.0 rename did not change the route, authentication, error codes or messages, pagination headers, or response structure, so existing API clients need no changes.
+
 ### Enabling the API
 
-On the **Webhook Integrator → Analytics** page, find the **Analytics API** card. Toggle the switch to **Active**. An API key is generated on first activation and displayed in the card. The endpoint returns `403` while the toggle is inactive.
+On the **Webhook Integrator → Delivery Log** page, find the **Delivery Log API** card (called **Analytics API** before 3.1.0). Toggle the switch to **Active**. An API key is generated on first activation and displayed in the card. The endpoint returns `403` while the toggle is inactive.
 
 ### Authentication
 
@@ -539,7 +670,7 @@ Access-Control-Max-Age:        86400
 
 | Status | Code | Condition |
 |---|---|---|
-| `403` | `api_disabled` | The Analytics API toggle is inactive |
+| `403` | `api_disabled` | The Delivery Log API toggle is inactive. The message text, `The analytics API is not enabled.`, is unchanged from earlier versions |
 | `401` | `unauthorized` | The `Authorization` header is missing or does not match the stored key |
 
 ---
@@ -581,10 +712,10 @@ forms-webhook-integrator/
     │   ├── AdminMenu.php          # Registers admin menu pages and AJAX handlers
     │   └── Pages/
     │       ├── SettingsPage.php   # Settings page render and form processing
-    │       ├── AnalyticsPage.php  # Analytics page render, export, and log-clear
+    │       ├── AnalyticsPage.php  # Delivery Log page render, export, and log-clear (slug FWI-analytics)
     │       └── AboutPage.php      # About / documentation page render
     ├── Api/
-    │   └── AnalyticsApiHandler.php  # REST API endpoint: GET /wp-json/fwi/v1/analytics
+    │   └── AnalyticsApiHandler.php  # Delivery Log REST API endpoint: GET /wp-json/fwi/v1/analytics
     ├── Database/
     │   └── DatabaseManager.php    # Table creation, schema upgrades, log purge
     ├── Forms/
@@ -598,11 +729,12 @@ forms-webhook-integrator/
     ├── Updates/
     │   └── GitHubUpdater.php      # GitHub release checking and WordPress update integration
     └── Webhook/
-        ├── RetryManager.php       # Schedules and executes background retries for failed deliveries
-        ├── WebhookHandler.php     # Builds payload, performs IP lookup, POSTs to webhook
+        ├── RequestSigner.php      # Optional HMAC-SHA256 X-FWI-Signature header over the exact body
+        ├── RetryManager.php       # Schedules and executes background retries; re-signs new retries
+        ├── WebhookHandler.php     # Builds payload, performs IP lookup, signs and POSTs to each webhook
         ├── WebhookLogger.php      # Inserts and retrieves log rows from the custom DB table
         ├── WebhookResponse.php    # Readonly value object returned by handleFormSubmission()
-        └── WebhookTester.php      # Sends lightweight test POST to the configured URL
+        └── WebhookTester.php      # Sends lightweight (optionally signed) test POST to a webhook URL
 
 tests/                             # Dependency-free test harness — run with: php tests/run-tests.php
 ├── run-tests.php                  # Runs each suite in its own PHP process
@@ -613,6 +745,8 @@ tests/                             # Dependency-free test harness — run with: 
 └── suites/
     ├── atomic.php                 # Atomic Forms integration (runs with the Elementor stubs)
     ├── payload-fields.php         # fields array, field input formats, log redaction/size, retry replay
+    ├── request-signing.php        # HMAC signing: secret selection, header conflicts, tests, retries, rotation
+    ├── timestamp-and-delivery-log.php  # timestamp.datetime, Delivery Log rename, unchanged public identifiers
     └── without-elementor.php      # Classic bridge, public API, and no-Elementor fallbacks
 ```
 
@@ -637,6 +771,18 @@ The plugin creates a single custom table — `{prefix}FWI_webhook_logs` — on a
 ---
 
 ## Changelog
+
+### 3.1.0
+- **New `timestamp.datetime` payload field.** Every submission's `timestamp` block now also includes `datetime`, the submission instant in ISO 8601 UTC (e.g. `2026-12-21T14:32:00Z`). `date` and `time` keep their names, formats, and UTC time zone, and all three come from one captured instant, so they always agree. The field is always sent; there is no toggle. Receivers that validate `timestamp` against an exact schema must allow the new key. See [The `timestamp` block](#the-timestamp-block).
+- **Optional HMAC request signing.** A new optional **Signing secret (HMAC)** setting, plus an optional **Signing secret** on each webhook endpoint, adds an `X-FWI-Signature: sha256=<hex>` header: the lowercase hex HMAC-SHA256 of the exact JSON body bytes sent. An endpoint's own secret takes precedence over the shared one. Signing is off by default: with no secret set, requests are unchanged and no re-save is needed after upgrading. Form submissions (classic, Atomic, action hook, `fwi_submit_form()`), Test Webhook requests, and background retries are all signed, and each endpoint gets its own signature. See [Request Signing (HMAC)](#request-signing-hmac).
+- **Signature header conflicts.** While a request is signed, custom global, per-form, or caller-supplied headers named `X-FWI-Signature` (any letter case) are dropped so exactly one generated signature is sent. When signing is off, custom headers are sent exactly as before.
+- **Test Webhook signs with on-page values.** Test requests use the block's typed URL and secret, or the shared secret field, including unsaved edits. A status line under each secret shows which secret applies and flags unsaved changes, and a signed test's result names the secret source (never the secret). Unsigned test results show the same message as before.
+- **Retries and secret changes.** New retry records store the endpoint's configured URL, its position, and whether it was signed, but never a secret. Each attempt re-sends the stored URL and body unchanged and recomputes `X-FWI-Signature` from the endpoint's current saved secret, so rotating, clearing, or enabling a secret applies to pending retries. If the endpoint was removed or its URL edited, the retry is replayed exactly as queued and is never sent to, or signed for, another endpoint. Retries queued before 3.1.0 replay exactly as before, unsigned. The retry schedule, attempt limit, and success codes are unchanged.
+- **Secrets stay private.** Signing secrets are never sent in payloads, URLs, or headers, and never written to the Delivery Log, exports, REST or AJAX responses, `failedDeliveries`, or retry records. They are stored exactly as typed (surrounding whitespace and control characters removed, up to 512 characters). Saving settings and testing still require the same capability and nonces.
+- **`failedDeliveries` entries gain `endpoint_url`, `endpoint_index`, and `signed` keys.** Existing keys (`url`, `headers`, `body`, `label`) are unchanged; `headers` includes the signature when one was sent. `RetryManager`'s constructor takes an optional `SettingsManager` argument; calling it with no argument still works, because it then creates its own.
+- **Analytics is now the Delivery Log.** The admin menu item, page title, heading, descriptions, and documentation now say **Delivery Log**, and the **Analytics API** card is now **Delivery Log API**. Nothing else changed: the page slug (`FWI-analytics`), REST route (`/wp-json/fwi/v1/analytics`), its authentication, error codes and messages, and response structure, the AJAX actions, nonces, option keys, database table, exports, filters, existing log entries, and internal class names all stay the same, so bookmarks and API clients keep working.
+- **Unchanged.** Every other payload key and value, form handling, exclusions, per-form overrides, URL query and header precedence, failure-mode behaviour, retry scope, the test payload body, the database schema, and logged entries. Existing logs and queued retry bodies are not rewritten.
+- **Tests.** New `request-signing` and `timestamp-and-delivery-log` suites cover the timestamp fields, unsigned delivery, signatures over the exact body, secret selection, test requests, header conflicts, retry compatibility and rotation, and the unchanged admin, AJAX, and REST identifiers.
 
 ### 3.0.0
 - **New top-level `fields` array in submission payloads.** Every submission now also sends `fields`, a JSON array of `{ "id", "label", "value" }` objects, one per submitted field, in `submission_data` order. Values are identical to those in `submission_data`. The key is always present and is `[]` when there are no fields. See [The `fields` array](#the-fields-array).

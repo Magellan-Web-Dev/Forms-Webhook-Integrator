@@ -31,7 +31,8 @@ final class AdminMenu
     private readonly SettingsPage $settingsPage;
 
     /**
-     * The analytics page renderer and log-clear processor.
+     * The Delivery Log page renderer and log-clear processor (class name kept
+     * from when the page was titled "Analytics").
      *
      * @var AnalyticsPage
      */
@@ -113,10 +114,12 @@ final class AdminMenu
             callback:    [$this->settingsPage, 'render']
         );
 
+        // Shown as "Delivery Log" since 3.1.0. The FWI-analytics slug is kept
+        // so existing bookmarks and links to admin.php?page=FWI-analytics work.
         add_submenu_page(
             parent_slug: 'FWI-settings',
-            page_title:  'Analytics',
-            menu_title:  'Analytics',
+            page_title:  'Delivery Log',
+            menu_title:  'Delivery Log',
             capability:  'manage_options',
             menu_slug:   'FWI-analytics',
             callback:    [$this->analyticsPage, 'render']
@@ -155,6 +158,15 @@ final class AdminMenu
      * value currently typed in the form field), performs a test POST, persists
      * the result, and returns a JSON response.
      *
+     * The button also posts the signing secrets currently typed on the page —
+     * that block's own secret (endpoint_secret) and the shared secret
+     * (shared_secret) — read from the same block as the URL, so dynamically
+     * added or re-indexed blocks are tested with their own values. They are
+     * sanitised exactly as Save would sanitise them, used only to sign the
+     * test request, and never stored or echoed back: the response carries
+     * only the outcome message and which source signed it. When a field is
+     * absent from the request, the saved value is used instead.
+     *
      * @return never
      */
     public function handleTestWebhookAjax(): never
@@ -170,17 +182,26 @@ final class AdminMenu
         $url          = esc_url_raw(wp_unslash($_POST['url'] ?? ''));
         $webhookIndex = max(0, (int) ($_POST['webhook_index'] ?? 0));
 
-        $result = $this->webhookTester->test(!empty($url) ? $url : null, $webhookIndex);
+        $endpointSecret = isset($_POST['endpoint_secret'])
+            ? SettingsManager::sanitizeSigningSecret(wp_unslash($_POST['endpoint_secret']))
+            : null;
+        $sharedSecret   = isset($_POST['shared_secret'])
+            ? SettingsManager::sanitizeSigningSecret(wp_unslash($_POST['shared_secret']))
+            : null;
+
+        $result = $this->webhookTester->test(!empty($url) ? $url : null, $webhookIndex, $endpointSecret, $sharedSecret);
+
+        $data = ['message' => $result['message'], 'signing' => $result['signing']];
 
         if ($result['success']) {
-            wp_send_json_success(['message' => $result['message']]);
+            wp_send_json_success($data);
         } else {
-            wp_send_json_error(['message' => $result['message']]);
+            wp_send_json_error($data);
         }
     }
 
     /**
-     * AJAX handler for paginated log fetching on the analytics page.
+     * AJAX handler for paginated log fetching on the Delivery Log page.
      *
      * Delegates to AnalyticsPage::handleGetLogsAjax() which owns the query and
      * rendering logic.
@@ -193,7 +214,7 @@ final class AdminMenu
     }
 
     /**
-     * AJAX handler that toggles the analytics API active state.
+     * AJAX handler that toggles the Delivery Log API active state.
      *
      * @return never
      */
@@ -203,7 +224,7 @@ final class AdminMenu
     }
 
     /**
-     * AJAX handler that regenerates the analytics API key.
+     * AJAX handler that regenerates the Delivery Log API key.
      *
      * @return never
      */
@@ -213,7 +234,7 @@ final class AdminMenu
     }
 
     /**
-     * AJAX handler for the per-entry delete button on the analytics page.
+     * AJAX handler for the per-entry delete button on the Delivery Log page.
      *
      * Verifies the nonce and capability, then delegates to WebhookLogger::deleteLog().
      *
@@ -284,6 +305,7 @@ final class AdminMenu
             'logsNonce'    => wp_create_nonce('fwi_get_logs'),
             'apiToggleNonce' => wp_create_nonce('fwi_toggle_analytics_api'),
             'apiRegenNonce'  => wp_create_nonce('fwi_regen_analytics_api_key'),
+            'signingSecretMaxLength' => SettingsManager::SIGNING_SECRET_MAX_LENGTH,
         ]);
     }
 }

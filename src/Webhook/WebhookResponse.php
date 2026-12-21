@@ -33,7 +33,17 @@ final class WebhookResponse
      *                       integration, geo-block, excluded form, missing URL),
      *                       where nothing was dispatched and there is nothing to
      *                       retry. Each entry:
-     *                       array{url: string, headers: array<string,string>, body: string, label: string}
+     *                       array{url: string, headers: array<string,string>, body: string, label: string,
+     *                             endpoint_url: string, endpoint_index: int, signed: bool}
+     *                       'headers' are the exact headers sent to that endpoint,
+     *                       including its X-FWI-Signature header when signed.
+     *                       Since 3.1.0 each entry also identifies its endpoint —
+     *                       'endpoint_url' is the configured base URL (without the
+     *                       query parameters appended to 'url'), 'endpoint_index'
+     *                       its position in the settings, and 'signed' whether
+     *                       the request carried a generated signature — so a
+     *                       retry can be re-signed with the current secret.
+     *                       Signing secrets themselves are never included.
      */
     public function __construct(
         public readonly bool $ok,

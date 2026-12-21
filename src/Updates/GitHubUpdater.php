@@ -144,7 +144,7 @@ final class GitHubUpdater
             'homepage'      => $release['html_url'],
             'download_link' => $release['zip_url'],
             'sections'      => [
-                'description' => 'Integrates Elementor and other form submissions via an action hook with a configurable webhook endpoint, with admin settings and analytics.',
+                'description' => 'Integrates Elementor and other form submissions via an action hook with a configurable webhook endpoint, with admin settings, optional HMAC request signing, and a delivery log.',
             ],
             'banners' => [],
         ];

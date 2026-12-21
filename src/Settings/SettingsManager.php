@@ -86,10 +86,42 @@ final class SettingsManager
     /**
      * WordPress option key: ordered array of webhook endpoint objects.
      *
-     * Each element is an associative array with 'url' (string) and 'label' (string) keys.
+     * Each element is an associative array with 'url' (string) and 'label' (string) keys,
+     * plus an optional per-endpoint signing 'secret' (string; absent or '' when none —
+     * entries saved before 3.1.0 have no such key).
      * When not yet set, the plugin falls back to the legacy OPTION_WEBHOOK_URL single-URL option.
      */
     public const OPTION_WEBHOOKS = 'FWI_webhooks';
+
+    /**
+     * WordPress option key: the shared HMAC signing secret.
+     *
+     * Used for every endpoint that has no signing secret of its own. Missing or
+     * empty (the default) means requests are sent unsigned.
+     */
+    public const OPTION_SIGNING_SECRET = 'FWI_signing_secret';
+
+    /**
+     * Maximum stored length of a signing secret, in characters. Mirrored by the
+     * maxlength attribute on the settings inputs so a pasted secret is never
+     * silently truncated by the browser-to-server round trip.
+     */
+    public const SIGNING_SECRET_MAX_LENGTH = 512;
+
+    /**
+     * Signing-secret source: the endpoint's own secret.
+     */
+    public const SIGNING_SOURCE_ENDPOINT = 'endpoint';
+
+    /**
+     * Signing-secret source: the shared secret (the endpoint has none of its own).
+     */
+    public const SIGNING_SOURCE_SHARED = 'shared';
+
+    /**
+     * Signing-secret source: no secret applies; the request is sent unsigned.
+     */
+    public const SIGNING_SOURCE_NONE = 'none';
 
     /**
      * WordPress option key: per-index connectivity test results.
@@ -119,12 +151,13 @@ final class SettingsManager
     public const OPTION_LOG_RETENTION_MONTHS = 'FWI_log_retention_months';
 
     /**
-     * WordPress option key: whether the read-only analytics REST API is active.
+     * WordPress option key: whether the read-only Delivery Log REST API is active.
+     * (Key name kept from when the page was titled "Analytics".)
      */
     public const OPTION_ANALYTICS_API_ACTIVE = 'FWI_analytics_api_active';
 
     /**
-     * WordPress option key: the bearer token required by the analytics REST API.
+     * WordPress option key: the bearer token required by the Delivery Log REST API.
      */
     public const OPTION_ANALYTICS_API_KEY = 'FWI_analytics_api_key';
 
@@ -141,11 +174,12 @@ final class SettingsManager
     /**
      * Returns all configured webhook endpoint objects.
      *
-     * Each element is an associative array with 'url' (string) and 'label' (string) keys.
+     * Each element is an associative array with 'url' (string) and 'label' (string) keys,
+     * and an optional 'secret' (string) key — read it through getWebhookSigningSecret().
      * Falls back to the legacy single-URL option when the new option is not yet saved,
      * so existing installations continue to work without any settings re-save.
      *
-     * @return array<int, array{url: string, label: string}>
+     * @return array<int, array{url: string, label: string, secret?: string}>
      */
     public function getWebhooks(): array
     {
@@ -201,6 +235,157 @@ final class SettingsManager
         }
 
         return $url;
+    }
+
+    /**
+     * Finds the configured webhook endpoint a queued delivery was sent to.
+     *
+     * Endpoints are identified by their configured base URL — the 'url' saved
+     * on the webhook block, without the global, per-form, page, or caller query
+     * parameters appended at send time. The endpoint's position is used only to
+     * pick between blocks that share the same URL: the entry at $index wins
+     * when its URL still matches, otherwise the first entry with that URL is
+     * returned (covering blocks that moved because another one was removed).
+     *
+     * @param string   $url   The endpoint's configured base URL.
+     * @param int|null $index The endpoint's position when the delivery was made, if known.
+     *
+     * @return array<string, mixed>|null The endpoint, or null when no configured
+     *                                   endpoint has that URL any more.
+     */
+    public function findWebhook(string $url, ?int $index = null): ?array
+    {
+        if ($url === '') {
+            return null;
+        }
+
+        $webhooks = $this->getWebhooks();
+
+        if ($index !== null && isset($webhooks[$index]) && (string) ($webhooks[$index]['url'] ?? '') === $url) {
+            return $webhooks[$index];
+        }
+
+        foreach ($webhooks as $webhook) {
+            if ((string) ($webhook['url'] ?? '') === $url) {
+                return $webhook;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Returns the shared signing secret, or '' when signing is not configured.
+     *
+     * A missing option (installations that predate 3.1.0) and a stored empty
+     * or whitespace-only value both mean unsigned delivery.
+     *
+     * @return string
+     */
+    public function getSigningSecret(): string
+    {
+        return self::normaliseStoredSecret(get_option(self::OPTION_SIGNING_SECRET, ''));
+    }
+
+    /**
+     * Returns the endpoint's own signing secret, or '' when it has none.
+     *
+     * @param array<string, mixed> $webhook A single webhook element from getWebhooks().
+     *
+     * @return string
+     */
+    public function getWebhookSigningSecret(array $webhook): string
+    {
+        return self::normaliseStoredSecret($webhook['secret'] ?? '');
+    }
+
+    /**
+     * Returns the secret that signs requests to an endpoint: its own secret
+     * when set, otherwise the shared secret, otherwise '' (unsigned).
+     *
+     * @param array<string, mixed> $webhook A single webhook element from getWebhooks().
+     *
+     * @return string
+     */
+    public function getEffectiveSigningSecret(array $webhook): string
+    {
+        return self::resolveSigningSecret(
+            $this->getWebhookSigningSecret($webhook),
+            $this->getSigningSecret()
+        )['secret'];
+    }
+
+    /**
+     * Applies the signing-secret precedence to a pair of secrets: the
+     * endpoint's own secret first, the shared secret as the fallback.
+     *
+     * Shared by saved-settings delivery and by Test Webhook, which may pass
+     * the unsaved values currently typed on the settings page.
+     *
+     * @param string $endpointSecret The endpoint's own secret, or ''.
+     * @param string $sharedSecret   The shared secret, or ''.
+     *
+     * @return array{secret: string, source: string} source is one of the
+     *                                               SIGNING_SOURCE_* constants.
+     */
+    public static function resolveSigningSecret(string $endpointSecret, string $sharedSecret): array
+    {
+        if ($endpointSecret !== '') {
+            return ['secret' => $endpointSecret, 'source' => self::SIGNING_SOURCE_ENDPOINT];
+        }
+
+        if ($sharedSecret !== '') {
+            return ['secret' => $sharedSecret, 'source' => self::SIGNING_SOURCE_SHARED];
+        }
+
+        return ['secret' => '', 'source' => self::SIGNING_SOURCE_NONE];
+    }
+
+    /**
+     * Sanitises a signing secret submitted from the settings page.
+     *
+     * Deliberately not sanitize_text_field(): that strips percent-encoded
+     * octets (e.g. "%2F"), tag-like text, and repeated inner spaces, which
+     * would silently change the key and make every signature fail
+     * verification at the receiver. A secret is an opaque string, so only
+     * control characters (which an input field cannot carry legitimately) and
+     * surrounding whitespace are removed, and the length is capped. The value
+     * is always escaped on output.
+     *
+     * @param mixed $value Raw (already unslashed) input.
+     *
+     * @return string The secret to store, or '' for none.
+     */
+    public static function sanitizeSigningSecret(mixed $value): string
+    {
+        if (!is_scalar($value)) {
+            return '';
+        }
+
+        // Byte-wise on purpose: ASCII control bytes never occur inside a
+        // multi-byte UTF-8 sequence, and no /u flag means no null on bad input.
+        $secret = preg_replace('/[\x00-\x1F\x7F]/', '', (string) $value);
+
+        return mb_substr(trim((string) $secret), 0, self::SIGNING_SECRET_MAX_LENGTH);
+    }
+
+    /**
+     * Reads a stored secret defensively: non-string scalars are cast, anything
+     * else (or a whitespace-only value) means no secret.
+     *
+     * @param mixed $stored
+     *
+     * @return string
+     */
+    private static function normaliseStoredSecret(mixed $stored): string
+    {
+        if (!is_scalar($stored) || is_bool($stored)) {
+            return '';
+        }
+
+        $secret = (string) $stored;
+
+        return trim($secret) === '' ? '' : $secret;
     }
 
     /**
@@ -406,7 +591,7 @@ final class SettingsManager
     }
 
     /**
-     * Returns whether the read-only analytics REST API is currently active.
+     * Returns whether the read-only Delivery Log REST API is currently active.
      *
      * @return bool
      */
@@ -416,7 +601,7 @@ final class SettingsManager
     }
 
     /**
-     * Persists the analytics API active state.
+     * Persists the Delivery Log API active state.
      *
      * @param bool $active
      *
@@ -428,7 +613,7 @@ final class SettingsManager
     }
 
     /**
-     * Returns the stored analytics API key, or an empty string if none has been
+     * Returns the stored Delivery Log API key, or an empty string if none has been
      * generated yet.
      *
      * @return string
@@ -543,17 +728,25 @@ final class SettingsManager
                 if (!empty($url) && !wp_http_validate_url($url)) {
                     $url = '';
                 }
+                // The per-endpoint secret is saved on the same row as its URL,
+                // so it follows the endpoint when blocks are added or removed.
                 $newWebhooks[] = [
-                    'url'   => $url,
-                    'label' => sanitize_text_field((string) ($entry['label'] ?? '')),
+                    'url'    => $url,
+                    'label'  => sanitize_text_field((string) ($entry['label'] ?? '')),
+                    'secret' => self::sanitizeSigningSecret($entry['secret'] ?? ''),
                 ];
             }
         }
 
         // Ensure at least one element (may be empty-URL placeholder).
         if (empty($newWebhooks)) {
-            $newWebhooks = [['url' => '', 'label' => '']];
+            $newWebhooks = [['url' => '', 'label' => '', 'secret' => '']];
         }
+
+        update_option(
+            self::OPTION_SIGNING_SECRET,
+            self::sanitizeSigningSecret($data['fwi_signing_secret'] ?? '')
+        );
 
         update_option(self::OPTION_WEBHOOKS, $newWebhooks);
 
