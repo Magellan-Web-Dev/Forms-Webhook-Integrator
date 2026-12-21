@@ -1,0 +1,5 @@
+# Local development test harness (not distributed with the plugin)
+tests/
+
+# Distribution packages built locally
+*.zip

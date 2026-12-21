@@ -735,19 +735,6 @@ forms-webhook-integrator/
         ├── WebhookLogger.php      # Inserts and retrieves log rows from the custom DB table
         ├── WebhookResponse.php    # Readonly value object returned by handleFormSubmission()
         └── WebhookTester.php      # Sends lightweight (optionally signed) test POST to a webhook URL
-
-tests/                             # Dependency-free test harness — run with: php tests/run-tests.php
-├── run-tests.php                  # Runs each suite in its own PHP process
-├── bootstrap.php                  # WordPress API stubs, recording HTTP layer, assertions
-├── doubles.php                    # Shared test doubles and fixture helpers
-├── stubs/elementor.php            # Stand-ins mirroring Elementor / Elementor Pro 4.2.3 Atomic classes
-├── wp/                            # The single WordPress include the plugin requires at runtime
-└── suites/
-    ├── atomic.php                 # Atomic Forms integration (runs with the Elementor stubs)
-    ├── payload-fields.php         # fields array, field input formats, log redaction/size, retry replay
-    ├── request-signing.php        # HMAC signing: secret selection, header conflicts, tests, retries, rotation
-    ├── timestamp-and-delivery-log.php  # timestamp.datetime, Delivery Log rename, unchanged public identifiers
-    └── without-elementor.php      # Classic bridge, public API, and no-Elementor fallbacks
 ```
 
 ---
@@ -782,7 +769,6 @@ The plugin creates a single custom table — `{prefix}FWI_webhook_logs` — on a
 - **`failedDeliveries` entries gain `endpoint_url`, `endpoint_index`, and `signed` keys.** Existing keys (`url`, `headers`, `body`, `label`) are unchanged; `headers` includes the signature when one was sent. `RetryManager`'s constructor takes an optional `SettingsManager` argument; calling it with no argument still works, because it then creates its own.
 - **Analytics is now the Delivery Log.** The admin menu item, page title, heading, descriptions, and documentation now say **Delivery Log**, and the **Analytics API** card is now **Delivery Log API**. Nothing else changed: the page slug (`FWI-analytics`), REST route (`/wp-json/fwi/v1/analytics`), its authentication, error codes and messages, and response structure, the AJAX actions, nonces, option keys, database table, exports, filters, existing log entries, and internal class names all stay the same, so bookmarks and API clients keep working.
 - **Unchanged.** Every other payload key and value, form handling, exclusions, per-form overrides, URL query and header precedence, failure-mode behaviour, retry scope, the test payload body, the database schema, and logged entries. Existing logs and queued retry bodies are not rewritten.
-- **Tests.** New `request-signing` and `timestamp-and-delivery-log` suites cover the timestamp fields, unsigned delivery, signatures over the exact body, secret selection, test requests, header conflicts, retry compatibility and rotation, and the unchanged admin, AJAX, and REST identifiers.
 
 ### 3.0.0
 - **New top-level `fields` array in submission payloads.** Every submission now also sends `fields`, a JSON array of `{ "id", "label", "value" }` objects, one per submitted field, in `submission_data` order. Values are identical to those in `submission_data`. The key is always present and is `[]` when there are no fields. See [The `fields` array](#the-fields-array).
